@@ -90,15 +90,16 @@ def save_document(
                 ],
             )
             cursor.executemany(
-                "INSERT INTO chunks (document_id, position, text, heading_path,"
+                "INSERT INTO chunks (document_id, position, text, heading_path, heading_text,"
                 " block_start, block_end, page_start, page_end)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 [
                     (
                         document_id,
                         c.index,
                         c.text,
                         list(c.heading_path),
+                        " > ".join(c.heading_path),
                         c.block_start,
                         c.block_end,
                         c.page_start,

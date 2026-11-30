@@ -153,7 +153,9 @@ def test_one_model_name_cannot_have_two_vector_sizes(conn: psycopg.Connection) -
     ingest(conn, "a.md", b"# A\n\nFirst.", HashingEmbedder(dimensions=8))
     impostor = HashingEmbedder(dimensions=16)
     impostor.model = "hashing-8"  # same name, different size
-    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+    # Refused by the model's HNSW index (it casts to 8 dimensions) or, without one, by
+    # the foreign key to embedding_models; either way nothing is stored.
+    with pytest.raises((psycopg.errors.DataException, psycopg.errors.ForeignKeyViolation)):
         ingest(conn, "b.md", b"# B\n\nSecond.", impostor)
     assert conn.execute("SELECT count(*) FROM documents").fetchone() == (1,)
 
@@ -171,3 +173,15 @@ def test_chunks_are_sized_by_the_embedder(conn: psycopg.Connection) -> None:
     chunks = load_chunks(conn, saved.document_id)
     assert len(chunks) > 1
     assert all(small.count(c.embedding_text()) <= 12 for c in chunks)
+
+
+def test_without_an_index_the_foreign_key_still_holds_one_size_per_model(
+    conn: psycopg.Connection,
+) -> None:
+    first = parse(b"# A\n\nFirst.", "a.md")
+    second = parse(b"# B\n\nSecond.", "b.md")
+    save_document(conn, "a.md", first, chunk_blocks(first.blocks), Embeddings("m", 2, [[1, 0]]))
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        save_document(
+            conn, "b.md", second, chunk_blocks(second.blocks), Embeddings("m", 3, [[1, 0, 0]])
+        )

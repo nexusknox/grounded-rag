@@ -7,6 +7,7 @@ import psycopg
 from grounded_rag.chunk import chunk_blocks
 from grounded_rag.embed import Embedder
 from grounded_rag.parse import parse
+from grounded_rag.retrieve import ensure_vector_index
 from grounded_rag.store import Embeddings, Saved, find_document, save_document
 
 
@@ -27,4 +28,6 @@ def ingest(conn: psycopg.Connection, filename: str, data: bytes, embedder: Embed
     chunks = chunk_blocks(parsed.blocks, embedder.chunk_size, embedder.count)
     vectors = embedder.embed_passages([chunk.embedding_text() for chunk in chunks])
     embeddings = Embeddings(embedder.model, embedder.dimensions, vectors)
-    return save_document(conn, filename, parsed, chunks, embeddings)
+    saved = save_document(conn, filename, parsed, chunks, embeddings)
+    ensure_vector_index(conn, embedder.model, embedder.dimensions)
+    return saved

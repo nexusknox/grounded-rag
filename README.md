@@ -4,7 +4,7 @@ Document Q&A that answers only from your documents, cites the passages it used, 
 when the documents don't contain the answer, and measures its own accuracy on every
 change.
 
-**Status:** under construction. Features 1–4 of 8 (scaffold, ingestion, chunking, embeddings) are done;
+**Status:** under construction. Features 1–5 of 8 (scaffold, ingestion, chunking, embeddings, retrieval) are done;
 the rest is listed below as it is built.
 
 ## Design in one paragraph
@@ -25,7 +25,7 @@ in CI and fails the build if retrieval quality drops.
 | 2 | Ingestion: PDF, DOCX (headings, lists, tables kept) and Markdown; duplicate detection | Done |
 | 3 | Heading-aware chunking with source, section and page metadata | Done |
 | 4 | Embeddings behind a provider interface (local open model by default; no API key) | Done |
-| 5 | Hybrid retrieval: pgvector HNSW + full-text search, merged by reciprocal-rank fusion | Planned |
+| 5 | Hybrid retrieval: pgvector HNSW + full-text search, merged by reciprocal-rank fusion | Done |
 | 6 | Grounded answers: citations, refusal, defences against instructions hidden in documents | Planned |
 | 7 | Evaluation suite in CI: recall@k, MRR, groundedness, refusal accuracy | Planned |
 | 8 | API, React/TypeScript UI, documentation | Planned |
@@ -61,6 +61,12 @@ in CI and fails the build if retrieval quality drops.
     - CI also runs the real model, with checks that a question finds the right passage without sharing its words, and that no chunk exceeds the model's 512-token input even for text full of IDs, URLs and non-English words.
     - Vectors are stored per chunk and per model. The database guarantees every vector of a model has that model's size (a foreign key to `embedding_models` plus a `vector_dims` check), so switching models needs no migration.
     - A document that is already stored is not embedded again.
+- **Retrieval** (`src/grounded_rag/retrieve.py`):
+    - Two searches run separately. **Vector search** finds passages with the same meaning in other words ("money back" for "refund"). **Keyword search** (PostgreSQL full-text search, English stemming) finds exact terms that embeddings blur: invoice numbers, error codes, names.
+    - The two rankings are merged with reciprocal-rank fusion: each chunk scores 1/(60 + rank) per list it appears in. Only ranks are used, so cosine distances and text-search scores never need to be put on one scale.
+    - Keyword search matches any word of the question (not all of them), ranks chunks with more matches higher, and ranks a match in a heading above one in body text.
+    - Vector search uses an HNSW index per embedding model, on a cast to that model's vector size. A test checks with `EXPLAIN` that the index can serve the exact query that is sent; keyword search has a GIN index, checked the same way.
+    - Each hit reports its rank in each list, so it is visible why a passage was returned. Modes `vector` and `keyword` run one search alone, for comparison in the evaluation suite.
 
 ## Development
 

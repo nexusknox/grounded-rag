@@ -13,6 +13,7 @@ from grounded_rag.embed import FastEmbedEmbedder
 from grounded_rag.ingest import ingest
 from grounded_rag.migrations import migrate
 from grounded_rag.parse import Block
+from grounded_rag.retrieve import retrieve
 from grounded_rag.store import load_chunks, load_embeddings
 
 pytestmark = pytest.mark.model
@@ -97,3 +98,29 @@ def test_ingest_stores_model_vectors(database_url: str, model: FastEmbedEmbedder
         vectors = load_embeddings(conn, saved.document_id, model.model)
     assert [c.heading_path for c in chunks] == [("Returns", "Refunds")]
     assert [len(v) for v in vectors] == [384]
+
+
+RETRIEVAL_DOCS = {
+    "returns.md": b"# Returns\n\n## Refunds\n\nRefunds are issued within 14 days of the"
+    b" return arriving.\n\n## Exchanges\n\nItems can be exchanged for a different size.\n",
+    "shipping.md": b"# Shipping\n\nOrders ship in two days. Tracking numbers are emailed.\n",
+    "billing.md": b"# Billing incidents\n\nInvoice INV-2024-000173 was charged twice.\n",
+}
+
+
+def test_hybrid_retrieval_covers_paraphrases_and_exact_ids(
+    database_url: str, model: FastEmbedEmbedder
+) -> None:
+    migrate(database_url)
+    with psycopg.connect(database_url, autocommit=True) as conn:
+        for filename, data in RETRIEVAL_DOCS.items():
+            ingest(conn, filename, data, model)
+        # A paraphrase sharing no word with the answer: keyword search finds nothing,
+        # the vector side finds it, and the hybrid result keeps it on top.
+        paraphrase = "How long until I get my money back?"
+        assert retrieve(conn, model, paraphrase, mode="keyword") == []
+        top = retrieve(conn, model, paraphrase, k=1)[0]
+        assert top.heading_path == ("Returns", "Refunds")
+        # An exact identifier: keyword search pins it, so hybrid ranks it first.
+        top = retrieve(conn, model, "INV-2024-000173", k=1)[0]
+        assert (top.filename, top.keyword_rank) == ("billing.md", 1)
