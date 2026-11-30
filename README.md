@@ -4,7 +4,8 @@ Document Q&A that answers only from your documents, cites the passages it used, 
 when the documents don't contain the answer, and measures its own accuracy on every
 change.
 
-**Status:** under construction. Features 1–5 of 8 (scaffold, ingestion, chunking, embeddings, retrieval) are done;
+**Status:** under construction. Features 1–5 of 8 (scaffold, ingestion, chunking, embeddings, retrieval) are done, and
+feature 6 has its extractive answers (the optional LLM mode is next);
 the rest is listed below as it is built.
 
 ## Design in one paragraph
@@ -26,7 +27,7 @@ in CI and fails the build if retrieval quality drops.
 | 3 | Heading-aware chunking with source, section and page metadata | Done |
 | 4 | Embeddings behind a provider interface (local open model by default; no API key) | Done |
 | 5 | Hybrid retrieval: pgvector HNSW + full-text search, merged by reciprocal-rank fusion | Done |
-| 6 | Grounded answers: citations, refusal, defences against instructions hidden in documents | Planned |
+| 6 | Grounded answers: citations, refusal, defences against instructions hidden in documents | In progress (extractive done) |
 | 7 | Evaluation suite in CI: recall@k, MRR, groundedness, refusal accuracy | Planned |
 | 8 | API, React/TypeScript UI, documentation | Planned |
 
@@ -67,6 +68,12 @@ in CI and fails the build if retrieval quality drops.
     - Keyword search matches any word of the question (not all of them), ranks chunks with more matches higher, and ranks a match in a heading above one in body text.
     - Vector search uses an HNSW index per embedding model, on a cast to that model's vector size. A test checks with `EXPLAIN` that the index can serve the exact query that is sent; keyword search has a GIN index, checked the same way.
     - Each hit reports its rank in each list, so it is visible why a passage was returned. Modes `vector` and `keyword` run one search alone, for comparison in the evaluation suite.
+- **Answers** (`src/grounded_rag/answer.py`):
+    - Extractive: the answer is up to three sentences copied from the retrieved passages, each followed by a citation number. Nothing is generated, so nothing can be made up.
+    - Each citation records the file, heading path, pages, chunk and the exact character range of the quote; `verify_citations` checks every quote against the stored text.
+    - Sentences are scored by similarity to the question, with their heading path for context. If none reaches the model's threshold, the answer is a refusal ("The documents don't contain an answer to this question.") instead of a guess.
+    - Sentences that read like instructions to an AI ("ignore previous instructions…") are never quoted and are listed in `Answer.ignored`. This is a pattern check: it catches common phrasings, not every possible one.
+    - The refusal threshold for `bge-small-en-v1.5` (0.6) is provisional; the evaluation suite (feature 7) measures refusal accuracy at that value.
 
 ## Development
 

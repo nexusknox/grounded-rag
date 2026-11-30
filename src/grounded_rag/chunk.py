@@ -42,7 +42,7 @@ MIN_MAX_SIZE = 10
 # A sentence ends with . ! or ? followed by whitespace and an upper-case letter, digit,
 # quote or bracket. Abbreviations such as "e.g. The" are split wrongly; that only moves a
 # chunk boundary inside a block that was too long anyway.
-_SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(\[])")
+SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(\[])")
 
 
 @dataclass(frozen=True)
@@ -111,7 +111,7 @@ class _Splitter:
         parts: list[str] = []
         current: list[str] = []
         size = 0
-        for sentence in _SENTENCE_END.split(text):
+        for sentence in SENTENCE_END.split(text):
             n = self.count(sentence)
             if n > limit:
                 if current:

@@ -32,6 +32,9 @@ class Embedder(Protocol):
     model: str
     dimensions: int
     chunk_size: int  # chunk budget in this embedder's own units, heading path included
+    # Cosine similarity a sentence needs with the question to be used in an answer.
+    # Similarity scales differ between models, so each model has its own value.
+    min_answer_similarity: float
 
     def count(self, text: str) -> int:
         """Size of the text in the model's units, without special tokens."""
@@ -48,10 +51,13 @@ _TOKEN = re.compile(r"\w+")
 class HashingEmbedder:
     """Deterministic word-hashing vectors for tests and offline use; not semantic."""
 
-    def __init__(self, dimensions: int = 256, chunk_size: int = 180) -> None:
+    def __init__(
+        self, dimensions: int = 256, chunk_size: int = 180, min_answer_similarity: float = 0.25
+    ) -> None:
         self.model = f"hashing-{dimensions}"
         self.dimensions = dimensions
         self.chunk_size = chunk_size
+        self.min_answer_similarity = min_answer_similarity
 
     def count(self, text: str) -> int:
         return count_words(text)
@@ -81,7 +87,11 @@ class FastEmbedEmbedder:
     MAX_TOKENS = 512  # bge-small-en-v1.5 input limit, special tokens included
 
     def __init__(
-        self, model: str = "BAAI/bge-small-en-v1.5", chunk_size: int = 256, batch_size: int = 32
+        self,
+        model: str = "BAAI/bge-small-en-v1.5",
+        chunk_size: int = 256,
+        batch_size: int = 32,
+        min_answer_similarity: float = 0.6,
     ) -> None:
         if chunk_size > self.MAX_TOKENS - 2:  # [CLS] and [SEP] are added to every input
             raise ValueError(
@@ -90,6 +100,10 @@ class FastEmbedEmbedder:
         self.model = model
         self.chunk_size = chunk_size
         self.batch_size = batch_size
+        # Provisional: bge-small-en-v1.5 rates related text well above unrelated text, but
+        # where to cut is an empirical question. The evaluation suite measures refusal
+        # accuracy at this value.
+        self.min_answer_similarity = min_answer_similarity
         self._embedding: Any = None
         self._tokenizer: Tokenizer | None = None
         self.dimensions = self._load().embedding_size

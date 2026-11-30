@@ -8,6 +8,7 @@ import math
 import psycopg
 import pytest
 
+from grounded_rag.answer import answer_question, verify_citations
 from grounded_rag.chunk import chunk_blocks
 from grounded_rag.embed import FastEmbedEmbedder
 from grounded_rag.ingest import ingest
@@ -124,3 +125,35 @@ def test_hybrid_retrieval_covers_paraphrases_and_exact_ids(
         # An exact identifier: keyword search pins it, so hybrid ranks it first.
         top = retrieve(conn, model, "INV-2024-000173", k=1)[0]
         assert (top.filename, top.keyword_rank) == ("billing.md", 1)
+
+
+ANSWERABLE = [
+    ("How long until I get my money back?", "Refunds are issued within 14 days"),
+    ("Can I swap my item for another size?", "Items can be exchanged for a different size"),
+    ("How quickly will my order be sent?", "Orders ship in two days"),
+]
+UNANSWERABLE = [
+    "Who is the chief executive of the company?",
+    "What is the office wifi password?",
+    "Do you sell gift cards in Germany?",
+]
+
+
+def test_answers_cite_the_right_sentence_and_unrelated_questions_are_refused(
+    database_url: str, model: FastEmbedEmbedder
+) -> None:
+    migrate(database_url)
+    with psycopg.connect(database_url, autocommit=True) as conn:
+        for filename, data in RETRIEVAL_DOCS.items():
+            ingest(conn, filename, data, model)
+        answers = {q: answer_question(conn, model, q) for q, _ in ANSWERABLE}
+        refusals = {q: answer_question(conn, model, q) for q in UNANSWERABLE}
+        assert all(verify_citations(conn, a) for a in answers.values())
+    scores: dict[str, float | None] = {q: a.best_score for q, a in {**answers, **refusals}.items()}
+    # The scores are in the failure message so the threshold can be recalibrated.
+    for question, expected in ANSWERABLE:
+        answer = answers[question]
+        assert not answer.refused, scores
+        assert answer.citations[0].quote.startswith(expected), scores
+    for question in UNANSWERABLE:
+        assert refusals[question].refused, scores
