@@ -4,7 +4,7 @@ Document Q&A that answers only from your documents, cites the passages it used, 
 when the documents don't contain the answer, and measures its own accuracy on every
 change.
 
-**Status:** under construction. Features 1 and 2 of 8 (scaffold, ingestion) are done;
+**Status:** under construction. Features 1–3 of 8 (scaffold, ingestion, chunking) are done;
 the rest is listed below as it is built.
 
 ## Design in one paragraph
@@ -23,7 +23,7 @@ in CI and fails the build if retrieval quality drops.
 |:--|:--|:--|
 | 1 | Scaffold: package, CI against a real pgvector database, migrations | Done |
 | 2 | Ingestion: PDF, DOCX (headings, lists, tables kept) and Markdown; duplicate detection | Done |
-| 3 | Heading-aware chunking with source, section and page metadata | Planned |
+| 3 | Heading-aware chunking with source, section and page metadata | Done |
 | 4 | Embeddings behind a provider interface (local open model by default; no API key) | Planned |
 | 5 | Hybrid retrieval: pgvector HNSW + full-text search, merged by reciprocal-rank fusion | Planned |
 | 6 | Grounded answers: citations, refusal, defences against instructions hidden in documents | Planned |
@@ -48,6 +48,13 @@ in CI and fails the build if retrieval quality drops.
     - DOCX safety: archives that expand past 100 MB are refused before parsing, and so is any XML part that declares a DTD. Word never writes one, and while python-docx does not resolve entities, testing showed it silently drops the text around them.
     - Duplicates are found by a SHA-256 hash of the parsed content (block kinds, levels and text), so the same document re-saved under a different name is stored once. The insert uses `ON CONFLICT`, so this holds when the same file is uploaded several times at once.
     - A document and its blocks are saved in one transaction: a failure leaves nothing behind.
+- **Chunking** (`src/grounded_rag/chunk.py`, `src/grounded_rag/ingest.py`):
+    - A chunk never crosses a heading. Each records its heading path (`Returns > Refunds`), the blocks it came from and its page range, so an answer can cite exactly where its text is.
+    - Whole blocks are packed up to 180 words. Only a block too big on its own is split: prose at sentence boundaries, then word boundaries; tables by rows, repeating the header row in every part.
+    - The heading path is prepended to the text that gets embedded, so a short passage keeps its topic.
+    - Sizes are in words, not model tokens; the embedding model's tokenizer is checked against real chunks in feature 4.
+    - Property-based tests (Hypothesis) check, over random documents, that no chunk is over the limit, no word is lost, duplicated or reordered, and every chunk's heading path is correct.
+    - Parsing, chunking and storage happen in one call (`ingest`), and the document, its blocks and its chunks are saved in one transaction.
 
 ## Development
 
