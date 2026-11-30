@@ -4,8 +4,8 @@ Document Q&A that answers only from your documents, cites the passages it used, 
 when the documents don't contain the answer, and measures its own accuracy on every
 change.
 
-**Status:** under construction. Feature 1 of 8 (project scaffold and database
-migrations) is done; the rest is listed below as it is built.
+**Status:** under construction. Features 1 and 2 of 8 (scaffold, ingestion) are done;
+the rest is listed below as it is built.
 
 ## Design in one paragraph
 
@@ -22,7 +22,7 @@ in CI and fails the build if retrieval quality drops.
 | # | Feature | Status |
 |:--|:--|:--|
 | 1 | Scaffold: package, CI against a real pgvector database, migrations | Done |
-| 2 | Ingestion: PDF, DOCX (headings, lists, tables kept) and Markdown; duplicate detection | Planned |
+| 2 | Ingestion: PDF, DOCX (headings, lists, tables kept) and Markdown; duplicate detection | Done |
 | 3 | Heading-aware chunking with source, section and page metadata | Planned |
 | 4 | Embeddings behind a provider interface (local open model by default; no API key) | Planned |
 | 5 | Hybrid retrieval: pgvector HNSW + full-text search, merged by reciprocal-rank fusion | Planned |
@@ -40,6 +40,14 @@ in CI and fails the build if retrieval quality drops.
 - **Health endpoints:**
     - `/health/live` checks only that the process is up.
     - `/health/ready` returns 503 with a reason (`database_unreachable`, `pgvector_missing` or `migrations_pending`). The reason never includes connection details.
+
+- **Ingestion** (`src/grounded_rag/parse.py`, `src/grounded_rag/store.py`):
+    - PDF, DOCX and Markdown/plain text become an ordered list of blocks: headings (with level), paragraphs, list items (with nesting depth) and tables. PDF blocks keep their page number.
+    - The file type is detected from the content, not the file name.
+    - Refused with a clear message: files over 20 MB, encrypted PDFs, PDFs over 500 pages, PDFs with no text layer (scans; OCR is out of scope), non-UTF-8 text, and ZIP files that are not Word documents.
+    - DOCX safety: archives that expand past 100 MB are refused before parsing, and so is any XML part that declares a DTD. Word never writes one, and while python-docx does not resolve entities, testing showed it silently drops the text around them.
+    - Duplicates are found by a SHA-256 hash of the parsed content (block kinds, levels and text), so the same document re-saved under a different name is stored once. The insert uses `ON CONFLICT`, so this holds when the same file is uploaded several times at once.
+    - A document and its blocks are saved in one transaction: a failure leaves nothing behind.
 
 ## Development
 

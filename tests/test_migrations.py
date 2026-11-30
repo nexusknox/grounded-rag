@@ -23,7 +23,9 @@ def write(directory: Path, files: dict[str, str]) -> Path:
 
 
 def test_shipped_migrations_enable_pgvector(database_url: str) -> None:
-    assert migrate(database_url) == ["0001_enable_pgvector.sql"]
+    applied = migrate(database_url)
+    assert applied[0] == "0001_enable_pgvector.sql"
+    assert applied == [m.name for m in load_migrations()]
     with psycopg.connect(database_url) as conn:
         assert conn.execute("SELECT '[1,2,3]'::vector <-> '[1,2,4]'::vector").fetchone() == (1.0,)
 

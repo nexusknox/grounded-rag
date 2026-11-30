@@ -55,7 +55,8 @@ def test_not_ready_with_pending_migrations(database_url: str) -> None:
     with psycopg.connect(database_url, autocommit=True) as conn:
         conn.execute("CREATE EXTENSION vector")
     body = client(database_url).get("/health/ready").json()
-    assert (body["reason"], body["detail"]) == ("migrations_pending", "0001_enable_pgvector.sql")
+    assert body["reason"] == "migrations_pending"
+    assert body["detail"].startswith("0001_enable_pgvector.sql")
 
 
 def test_unreachable_database_does_not_leak_connection_details() -> None:
