@@ -13,6 +13,7 @@ requires-python = ">=3.11"
 authors = [{ name = "Nexus Knox" }]
 dependencies = [
     "fastapi>=0.115,<1",
+    "fastembed>=0.7,<1",
     "psycopg[binary]>=3.2,<4",
     "pydantic>=2.7,<3",
     "pypdf>=5,<8",
@@ -36,6 +37,9 @@ packages = ["src/grounded_rag"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
+markers = [
+    "model: uses the real embedding model, downloaded on first use; runs only when GROUNDED_RAG_MODEL_TESTS=1 (CI sets it)",
+]
 
 [tool.ruff]
 line-length = 100

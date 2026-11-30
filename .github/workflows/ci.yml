@@ -35,6 +35,9 @@ jobs:
           --health-retries 10
     env:
       DATABASE_URL: postgresql://rag:rag@localhost:5432/rag
+      # Run the tests that download and use the real embedding model (about 67 MB).
+      # Set here, they fail rather than skip if the model cannot be fetched.
+      GROUNDED_RAG_MODEL_TESTS: "1"
     steps:
       # Actions are pinned to full commit SHAs (tags can be moved); the comment gives the version.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

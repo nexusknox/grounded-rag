@@ -7,10 +7,15 @@ limit; only a block that is too big on its own is split, at sentence boundaries 
 then at word boundaries. A table that is too big is split by rows, and every piece
 repeats the header row so it can still be read alone.
 
-Sizes are counted in words, not model tokens, because the tokenizer belongs to the
-embedding model and is chosen later. The default of 180 words stays well under the
-512-token limit of common small embedding models (English averages roughly 1.3 tokens
-per word); feature 4 checks real chunks against the real tokenizer.
+Size is measured by a counting function. By default it counts words; ingestion passes
+the embedding model's own token counter, so the limit is exact for that model. The
+heading path is embedded together with the chunk, so its size is taken out of each
+section's budget: what is sent to the model always fits, unless a heading path alone is
+longer than half the budget (then the body still gets half).
+
+Sizes are assumed to add up: the size of "a b" is the size of "a" plus the size of "b".
+That is exact for word counts and for WordPiece/BPE tokenizers without special tokens,
+which split on whitespace first; a test checks it against the real tokenizer.
 
 There is no overlap between chunks. Each chunk carries its heading path, and chunks end
 at block or sentence boundaries, so overlap would mostly store and embed text twice.
@@ -19,12 +24,20 @@ at block or sentence boundaries, so overlap would mostly store and embed text tw
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 from grounded_rag.parse import Block
 
-DEFAULT_MAX_WORDS = 180
+Counter = Callable[[str], int]
+
+
+def count_words(text: str) -> int:
+    return len(text.split())
+
+
+DEFAULT_MAX_SIZE = 180  # in words, the default unit
+MIN_MAX_SIZE = 10
 
 # A sentence ends with . ! or ? followed by whitespace and an upper-case letter, digit,
 # quote or bracket. Abbreviations such as "e.g. The" are split wrongly; that only moves a
@@ -48,91 +61,111 @@ class Chunk:
 
     def embedding_text(self) -> str:
         """What gets embedded: the headings give a short passage its topic."""
-        if not self.heading_path:
-            return self.text
-        return " > ".join(self.heading_path) + "\n\n" + self.text
+        return _path_prefix(self.heading_path) + self.text
 
 
 @dataclass(frozen=True)
 class _Piece:
     text: str
+    size: int
     block: int
     page: int | None
 
-    @property
-    def words(self) -> int:
-        return len(self.text.split())
+
+def _path_prefix(path: tuple[str, ...]) -> str:
+    return " > ".join(path) + "\n\n" if path else ""
 
 
-def _split_words(text: str, max_words: int) -> list[str]:
-    words = text.split()
-    return [" ".join(words[i : i + max_words]) for i in range(0, len(words), max_words)]
+class _Splitter:
+    """Splits one section's blocks into pieces no bigger than `limit`."""
 
+    def __init__(self, limit: int, count: Counter) -> None:
+        self.limit = limit
+        self.count = count
 
-def _split_text(text: str, max_words: int) -> list[str]:
-    """Split prose into parts of at most max_words, preferring sentence boundaries."""
-    if len(text.split()) <= max_words:
-        return [text]
-    parts: list[str] = []
-    current: list[str] = []
-    for sentence in _SENTENCE_END.split(text):
-        if len(sentence.split()) > max_words:
-            if current:
+    def words(self, text: str, limit: int) -> list[str]:
+        parts: list[str] = []
+        current: list[str] = []
+        size = 0
+        for word in text.split():
+            n = self.count(word)
+            if n > limit:  # one "word" bigger than the limit (a long URL or encoded blob)
+                if current:
+                    parts.append(" ".join(current))
+                    current, size = [], 0
+                parts.extend(word[i : i + limit] for i in range(0, len(word), limit))
+                continue
+            if current and size + n > limit:
                 parts.append(" ".join(current))
-                current = []
-            parts.extend(_split_words(sentence, max_words))
-        elif len(" ".join([*current, sentence]).split()) > max_words:
+                current, size = [], 0
+            current.append(word)
+            size += n
+        if current:
             parts.append(" ".join(current))
-            current = [sentence]
-        else:
-            current.append(sentence)
-    if current:
-        parts.append(" ".join(current))
-    return parts
+        return parts
 
+    def prose(self, text: str, limit: int) -> list[str]:
+        """Split prose into parts within `limit`, preferring sentence boundaries."""
+        if self.count(text) <= limit:
+            return [text]
+        parts: list[str] = []
+        current: list[str] = []
+        size = 0
+        for sentence in _SENTENCE_END.split(text):
+            n = self.count(sentence)
+            if n > limit:
+                if current:
+                    parts.append(" ".join(current))
+                    current, size = [], 0
+                parts.extend(self.words(sentence, limit))
+            elif current and size + n > limit:
+                parts.append(" ".join(current))
+                current, size = [sentence], n
+            else:
+                current.append(sentence)
+                size += n
+        if current:
+            parts.append(" ".join(current))
+        return parts
 
-def _split_table(text: str, max_words: int) -> list[str]:
-    """Split a table by rows; each part starts with the header row."""
-    if len(text.split()) <= max_words:
-        return [text]
-    header, *rows = text.split("\n")
-    room = max_words - len(header.split())
-    if room <= 0 or not rows:  # the header alone is too big: treat the table as prose
-        return _split_words(text, max_words)
-    parts: list[str] = []
-    current: list[str] = []
-    for row in rows:
-        if len(row.split()) > room:
-            if current:
+    def table(self, text: str) -> list[str]:
+        """Split a table by rows; each part starts with the header row."""
+        if self.count(text) <= self.limit:
+            return [text]
+        header, *rows = text.split("\n")
+        room = self.limit - self.count(header)
+        if room < 1 or not rows:  # the header alone is too big: treat the table as prose
+            return self.words(text, self.limit)
+        parts: list[str] = []
+        current: list[str] = []
+        size = 0
+        for row in rows:
+            n = self.count(row)
+            if n > room:
+                if current:
+                    parts.append("\n".join([header, *current]))
+                    current, size = [], 0
+                parts.extend(header + "\n" + part for part in self.words(row, room))
+            elif current and size + n > room:
                 parts.append("\n".join([header, *current]))
-                current = []
-            parts.extend(header + "\n" + part for part in _split_words(row, room))
-        elif len(" ".join([*current, row]).split()) > room:
+                current, size = [row], n
+            else:
+                current.append(row)
+                size += n
+        if current:
             parts.append("\n".join([header, *current]))
-            current = [row]
+        return parts
+
+    def pieces(self, position: int, block: Block) -> list[_Piece]:
+        if block.kind == "table":
+            parts = self.table(block.text)
+        elif block.kind == "list_item":
+            marker = "  " * block.level + "- "
+            room = self.limit - self.count(marker)
+            parts = [marker + part for part in self.prose(block.text, room)]
         else:
-            current.append(row)
-    if current:
-        parts.append("\n".join([header, *current]))
-    return parts
-
-
-def _render(block: Block) -> str:
-    if block.kind == "list_item":
-        return "  " * block.level + "- " + block.text
-    return block.text
-
-
-def _pieces(position: int, block: Block, max_words: int) -> list[_Piece]:
-    text = _render(block)
-    if block.kind == "table":
-        parts = _split_table(text, max_words)
-    elif block.kind == "list_item":
-        indent = "  " * block.level + "- "
-        parts = [indent + p for p in _split_text(block.text, max_words - 1)]
-    else:
-        parts = _split_text(text, max_words)
-    return [_Piece(part, position, block.page) for part in parts]
+            parts = self.prose(block.text, self.limit)
+        return [_Piece(part, self.count(part), position, block.page) for part in parts]
 
 
 def _sections(blocks: list[Block]) -> Iterator[tuple[tuple[str, ...], list[tuple[int, Block]]]]:
@@ -152,9 +185,16 @@ def _sections(blocks: list[Block]) -> Iterator[tuple[tuple[str, ...], list[tuple
         yield tuple(text for _, text in path), body
 
 
-def chunk_blocks(blocks: list[Block], max_words: int = DEFAULT_MAX_WORDS) -> list[Chunk]:
-    if max_words < 10:
-        raise ValueError("max_words must be at least 10")
+def section_limit(path: tuple[str, ...], max_size: int, count: Counter = count_words) -> int:
+    """The body budget for a section: max_size minus its heading path, at least half."""
+    return max(max_size - count(_path_prefix(path)), max_size // 2)
+
+
+def chunk_blocks(
+    blocks: list[Block], max_size: int = DEFAULT_MAX_SIZE, count: Counter = count_words
+) -> list[Chunk]:
+    if max_size < MIN_MAX_SIZE:
+        raise ValueError(f"max_size must be at least {MIN_MAX_SIZE}")
     chunks: list[Chunk] = []
 
     def emit(path: tuple[str, ...], pieces: list[_Piece]) -> None:
@@ -172,15 +212,16 @@ def chunk_blocks(blocks: list[Block], max_words: int = DEFAULT_MAX_WORDS) -> lis
         )
 
     for path, body in _sections(blocks):
+        splitter = _Splitter(section_limit(path, max_size, count), count)
         current: list[_Piece] = []
-        words = 0
+        size = 0
         for position, block in body:
-            for piece in _pieces(position, block, max_words):
-                if current and words + piece.words > max_words:
+            for piece in splitter.pieces(position, block):
+                if current and size + piece.size > splitter.limit:
                     emit(path, current)
-                    current, words = [], 0
+                    current, size = [], 0
                 current.append(piece)
-                words += piece.words
+                size += piece.size
         if current:
             emit(path, current)
     return chunks

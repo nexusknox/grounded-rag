@@ -1,7 +1,7 @@
 """Save parsed documents to PostgreSQL.
 
-A document, its blocks and its chunks are written in one transaction, so a failure
-leaves none of them.
+A document, its blocks, its chunks and their embeddings are written in one transaction,
+so a failure leaves none of them.
 Duplicates are detected by content hash with INSERT ... ON CONFLICT, which stays correct
 when two uploads of the same document arrive at the same moment; a check-then-insert
 would let both through.
@@ -9,6 +9,8 @@ would let both through.
 
 from __future__ import annotations
 
+import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import psycopg
@@ -23,9 +25,40 @@ class Saved:
     created: bool  # False when the same content was already stored
 
 
+@dataclass(frozen=True)
+class Embeddings:
+    """One vector per chunk, in chunk order, all from one model."""
+
+    model: str
+    dimensions: int
+    vectors: Sequence[Sequence[float]]
+
+    def __post_init__(self) -> None:
+        if any(len(v) != self.dimensions for v in self.vectors):
+            raise ValueError(f"every {self.model} vector must have {self.dimensions} values")
+
+
+def vector_literal(vector: Sequence[float]) -> str:
+    """pgvector's text format, so no driver adapter is needed."""
+    return "[" + ",".join(repr(float(v)) for v in vector) + "]"
+
+
+def find_document(conn: psycopg.Connection, content_sha256: str) -> int | None:
+    row = conn.execute(
+        "SELECT id FROM documents WHERE content_sha256 = %s", (content_sha256,)
+    ).fetchone()
+    return None if row is None else int(row[0])
+
+
 def save_document(
-    conn: psycopg.Connection, filename: str, parsed: ParsedDocument, chunks: list[Chunk]
+    conn: psycopg.Connection,
+    filename: str,
+    parsed: ParsedDocument,
+    chunks: list[Chunk],
+    embeddings: Embeddings | None = None,
 ) -> Saved:
+    if embeddings is not None and len(embeddings.vectors) != len(chunks):
+        raise ValueError(f"{len(chunks)} chunks but {len(embeddings.vectors)} vectors")
     with conn.transaction():
         row = conn.execute(
             """
@@ -43,11 +76,9 @@ def save_document(
             ),
         ).fetchone()
         if row is None:
-            existing = conn.execute(
-                "SELECT id FROM documents WHERE content_sha256 = %s", (parsed.content_sha256,)
-            ).fetchone()
+            existing = find_document(conn, parsed.content_sha256)
             assert existing is not None  # noqa: S101 - the conflict means the row exists
-            return Saved(document_id=int(existing[0]), created=False)
+            return Saved(document_id=existing, created=False)
         document_id = int(row[0])
         with conn.cursor() as cursor:
             cursor.executemany(
@@ -76,6 +107,27 @@ def save_document(
                     for c in chunks
                 ],
             )
+            if embeddings is not None:
+                cursor.execute(
+                    "INSERT INTO embedding_models (model, dimensions) VALUES (%s, %s)"
+                    " ON CONFLICT (model) DO NOTHING",
+                    (embeddings.model, embeddings.dimensions),
+                )
+                cursor.executemany(
+                    "INSERT INTO chunk_embeddings"
+                    " (document_id, position, model, dimensions, embedding)"
+                    " VALUES (%s, %s, %s, %s, %s::vector)",
+                    [
+                        (
+                            document_id,
+                            c.index,
+                            embeddings.model,
+                            embeddings.dimensions,
+                            vector_literal(vector),
+                        )
+                        for c, vector in zip(chunks, embeddings.vectors, strict=True)
+                    ],
+                )
     return Saved(document_id=document_id, created=True)
 
 
@@ -98,3 +150,12 @@ def load_chunks(conn: psycopg.Connection, document_id: int) -> list[Chunk]:
         Chunk(index, text, tuple(path), block_start, block_end, page_start, page_end)
         for index, text, path, block_start, block_end, page_start, page_end in rows
     ]
+
+
+def load_embeddings(conn: psycopg.Connection, document_id: int, model: str) -> list[list[float]]:
+    rows = conn.execute(
+        "SELECT embedding::text FROM chunk_embeddings"
+        " WHERE document_id = %s AND model = %s ORDER BY position",
+        (document_id, model),
+    ).fetchall()
+    return [json.loads(text) for (text,) in rows]

@@ -67,3 +67,11 @@ def test_unreachable_database_does_not_leak_connection_details() -> None:
         "reason": "database_unreachable",
         "detail": "",
     }
+
+
+def test_embedder_defaults_to_the_local_model_and_is_validated() -> None:
+    url = {"DATABASE_URL": "postgresql://x"}
+    assert Settings.from_env(url).embedder == "fastembed"
+    assert Settings.from_env({**url, "EMBEDDER": "hashing"}).embedder == "hashing"
+    with pytest.raises(ConfigError, match="EMBEDDER must be one of fastembed, hashing"):
+        Settings.from_env({**url, "EMBEDDER": "openai"})

@@ -4,7 +4,7 @@ Document Q&A that answers only from your documents, cites the passages it used, 
 when the documents don't contain the answer, and measures its own accuracy on every
 change.
 
-**Status:** under construction. Features 1–3 of 8 (scaffold, ingestion, chunking) are done;
+**Status:** under construction. Features 1–4 of 8 (scaffold, ingestion, chunking, embeddings) are done;
 the rest is listed below as it is built.
 
 ## Design in one paragraph
@@ -24,7 +24,7 @@ in CI and fails the build if retrieval quality drops.
 | 1 | Scaffold: package, CI against a real pgvector database, migrations | Done |
 | 2 | Ingestion: PDF, DOCX (headings, lists, tables kept) and Markdown; duplicate detection | Done |
 | 3 | Heading-aware chunking with source, section and page metadata | Done |
-| 4 | Embeddings behind a provider interface (local open model by default; no API key) | Planned |
+| 4 | Embeddings behind a provider interface (local open model by default; no API key) | Done |
 | 5 | Hybrid retrieval: pgvector HNSW + full-text search, merged by reciprocal-rank fusion | Planned |
 | 6 | Grounded answers: citations, refusal, defences against instructions hidden in documents | Planned |
 | 7 | Evaluation suite in CI: recall@k, MRR, groundedness, refusal accuracy | Planned |
@@ -52,9 +52,15 @@ in CI and fails the build if retrieval quality drops.
     - A chunk never crosses a heading. Each records its heading path (`Returns > Refunds`), the blocks it came from and its page range, so an answer can cite exactly where its text is.
     - Whole blocks are packed up to 180 words. Only a block too big on its own is split: prose at sentence boundaries, then word boundaries; tables by rows, repeating the header row in every part.
     - The heading path is prepended to the text that gets embedded, so a short passage keeps its topic.
-    - Sizes are in words, not model tokens; the embedding model's tokenizer is checked against real chunks in feature 4.
+    - Size is measured with the embedding model's own tokenizer (default budget: 256 tokens, heading path included), so every chunk fits the model exactly. Counting words would not be safe: identifiers, URLs and non-English text take several tokens per word, and a test shows a word-based limit overflowing on such text.
     - Property-based tests (Hypothesis) check, over random documents, that no chunk is over the limit, no word is lost, duplicated or reordered, and every chunk's heading path is correct.
     - Parsing, chunking and storage happen in one call (`ingest`), and the document, its blocks and its chunks are saved in one transaction.
+- **Embeddings** (`src/grounded_rag/embed.py`):
+    - Default: `BAAI/bge-small-en-v1.5` (384 dimensions), run locally on CPU through fastembed/ONNX Runtime. No API key; the model (about 67 MB) is downloaded on first use.
+    - `EMBEDDER=hashing` selects a word-hashing embedder for offline development. It is **not semantic** (texts are close only if they share words) and is never the default; the test suite uses it so most tests need no download.
+    - CI also runs the real model, with checks that a question finds the right passage without sharing its words, and that no chunk exceeds the model's 512-token input even for text full of IDs, URLs and non-English words.
+    - Vectors are stored per chunk and per model. The database guarantees every vector of a model has that model's size (a foreign key to `embedding_models` plus a `vector_dims` check), so switching models needs no migration.
+    - A document that is already stored is not embedded again.
 
 ## Development
 
@@ -69,6 +75,9 @@ ruff check . && ruff format --check . && mypy && pytest
 ```
 
 Each test creates its own empty database on that server and drops it afterwards.
+
+Tests that use the real embedding model are skipped locally unless
+`GROUNDED_RAG_MODEL_TESTS=1` is set (it downloads the model once). CI always runs them.
 
 CI and Compose use the `pgvector/pgvector:0.8.2-pg16` image. Development was also
 checked against Ubuntu's pgvector 0.6.0 package, so only features available in both are

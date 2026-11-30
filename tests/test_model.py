@@ -1,0 +1,99 @@
+"""The real embedding model (BAAI/bge-small-en-v1.5 via fastembed).
+
+These download the model, so they run only with GROUNDED_RAG_MODEL_TESTS=1; CI sets it.
+"""
+
+import math
+
+import psycopg
+import pytest
+
+from grounded_rag.chunk import chunk_blocks
+from grounded_rag.embed import FastEmbedEmbedder
+from grounded_rag.ingest import ingest
+from grounded_rag.migrations import migrate
+from grounded_rag.parse import Block
+from grounded_rag.store import load_chunks, load_embeddings
+
+pytestmark = pytest.mark.model
+
+# Text that tokenizes badly: identifiers, URLs, numbers, accents, symbols and CJK all
+# produce several tokens per word, so a word-based limit would overflow on them.
+HARD_TEXT = (
+    "Invoice INV-2024-000173 was re-issued via https://billing.example.com/v2/invoices"
+    "?id=000173&ref=a9f3c2 for €1,234.56 (incl. 20% VAT). Café Zürich naïve façade. "
+    "Error E_CONN_RESET at 0x7ffd5c3a; retry with --max-retries=5. 退款需要十四天。 "
+    "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08. "
+)
+
+
+@pytest.fixture(scope="module")
+def model() -> FastEmbedEmbedder:
+    return FastEmbedEmbedder()
+
+
+def cosine(a: list[float], b: list[float]) -> float:
+    return sum(x * y for x, y in zip(a, b, strict=True))
+
+
+def test_vectors_have_the_model_size_and_unit_length(model: FastEmbedEmbedder) -> None:
+    assert model.dimensions == 384
+    (vector,) = model.embed_passages(["Refunds are issued within 14 days."])
+    assert len(vector) == 384
+    assert math.isclose(math.sqrt(sum(v * v for v in vector)), 1.0, rel_tol=1e-3)
+
+
+def test_similar_meaning_scores_higher_without_shared_words(model: FastEmbedEmbedder) -> None:
+    # The question shares no content word with the right answer; only meaning links them.
+    query = model.embed_query("How long until I get my money back?")
+    refunds, shipping, password = model.embed_passages(
+        [
+            "Refunds are issued within 14 days.",
+            "Orders ship in two days.",
+            "Passwords must be at least 12 characters.",
+        ]
+    )
+    assert cosine(query, refunds) > max(cosine(query, shipping), cosine(query, password))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Refunds are issued within 14 days.",
+        HARD_TEXT,
+        "  spaces\tand\nnewlines  between words ",
+    ],
+)
+def test_token_counts_add_up_across_words(model: FastEmbedEmbedder, text: str) -> None:
+    # The chunker relies on this: size("a b") == size("a") + size("b").
+    assert model.count(text) == sum(model.count(word) for word in text.split())
+
+
+def test_every_chunk_fits_the_model_even_for_hard_text(model: FastEmbedEmbedder) -> None:
+    blocks = [
+        Block("heading", "Billing incident INV-2024-000173 — root cause & remediation", 1),
+        Block("paragraph", HARD_TEXT * 12),
+        Block(
+            "table", "Field | Value\n" + "\n".join(f"id-{i:06d} | {HARD_TEXT}" for i in range(8))
+        ),
+        Block("list_item", HARD_TEXT * 4),
+    ]
+    chunks = chunk_blocks(blocks, model.chunk_size, model.count)
+    assert len(chunks) > 3
+    for chunk in chunks:
+        assert model.count(chunk.embedding_text()) <= model.chunk_size
+        assert model.count_with_special_tokens(chunk.embedding_text()) <= model.MAX_TOKENS
+    # The same limit counted in words would have overflowed: that is why tokens are used.
+    by_words = chunk_blocks(blocks, model.chunk_size)
+    assert max(model.count(c.embedding_text()) for c in by_words) > model.chunk_size
+
+
+def test_ingest_stores_model_vectors(database_url: str, model: FastEmbedEmbedder) -> None:
+    migrate(database_url)
+    data = b"# Returns\n\n## Refunds\n\nRefunds are issued within 14 days.\n"
+    with psycopg.connect(database_url, autocommit=True) as conn:
+        saved = ingest(conn, "returns.md", data, model)
+        chunks = load_chunks(conn, saved.document_id)
+        vectors = load_embeddings(conn, saved.document_id, model.model)
+    assert [c.heading_path for c in chunks] == [("Returns", "Refunds")]
+    assert [len(v) for v in vectors] == [384]

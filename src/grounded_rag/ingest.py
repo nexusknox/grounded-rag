@@ -1,20 +1,30 @@
-"""Upload to stored chunks: parse, chunk and save in one call."""
+"""Upload to searchable chunks: parse, chunk, embed and save in one call."""
 
 from __future__ import annotations
 
 import psycopg
 
-from grounded_rag.chunk import DEFAULT_MAX_WORDS, chunk_blocks
+from grounded_rag.chunk import chunk_blocks
+from grounded_rag.embed import Embedder
 from grounded_rag.parse import parse
-from grounded_rag.store import Saved, save_document
+from grounded_rag.store import Embeddings, Saved, find_document, save_document
 
 
-def ingest(
-    conn: psycopg.Connection, filename: str, data: bytes, max_words: int = DEFAULT_MAX_WORDS
-) -> Saved:
-    """Parse the upload, split it into chunks and store everything in one transaction.
+def ingest(conn: psycopg.Connection, filename: str, data: bytes, embedder: Embedder) -> Saved:
+    """Parse the upload, split it into chunks sized for the embedder, embed them and store
+    everything in one transaction.
+
+    A document already stored (same content) is returned without being embedded again.
+    That check is only a shortcut: if the same document is being ingested at the same
+    moment, the database constraint still keeps a single copy.
 
     Raises IngestError (from parse) with a user-facing reason if the file is refused.
     """
     parsed = parse(data, filename)
-    return save_document(conn, filename, parsed, chunk_blocks(parsed.blocks, max_words))
+    existing = find_document(conn, parsed.content_sha256)
+    if existing is not None:
+        return Saved(document_id=existing, created=False)
+    chunks = chunk_blocks(parsed.blocks, embedder.chunk_size, embedder.count)
+    vectors = embedder.embed_passages([chunk.embedding_text() for chunk in chunks])
+    embeddings = Embeddings(embedder.model, embedder.dimensions, vectors)
+    return save_document(conn, filename, parsed, chunks, embeddings)

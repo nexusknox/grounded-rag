@@ -15,9 +15,13 @@ class ConfigError(Exception):
     """A required setting is missing or invalid."""
 
 
+EMBEDDERS = ("fastembed", "hashing")
+
+
 @dataclass(frozen=True)
 class Settings:
     database_url: str
+    embedder: str = "fastembed"
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -30,4 +34,7 @@ class Settings:
             )
         if not url.startswith(("postgresql://", "postgres://")):
             raise ConfigError("DATABASE_URL must be a postgresql:// URL")
-        return cls(database_url=url)
+        embedder = env.get("EMBEDDER", "fastembed").strip() or "fastembed"
+        if embedder not in EMBEDDERS:
+            raise ConfigError(f"EMBEDDER must be one of {', '.join(EMBEDDERS)}")
+        return cls(database_url=url, embedder=embedder)

@@ -8,7 +8,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from documents import make_docx, make_pdf
-from grounded_rag.chunk import Chunk, chunk_blocks
+from grounded_rag.chunk import Chunk, chunk_blocks, count_words, section_limit
 from grounded_rag.parse import Block, parse
 
 
@@ -66,14 +66,14 @@ def test_text_before_any_heading_has_an_empty_path_and_empty_sections_make_no_ch
 
 def test_small_blocks_are_packed_up_to_the_limit() -> None:
     blocks = [Block("paragraph", words(6, f"p{i}-")) for i in range(5)]
-    chunks = chunk_blocks(blocks, max_words=12)
+    chunks = chunk_blocks(blocks, max_size=12)
     assert [c.word_count for c in chunks] == [12, 12, 6]
     assert [(c.block_start, c.block_end) for c in chunks] == [(0, 1), (2, 3), (4, 4)]
 
 
 def test_a_long_paragraph_is_split_between_sentences() -> None:
     sentences = [f"Sentence {i} has exactly six words." for i in range(10)]
-    chunks = chunk_blocks([Block("paragraph", " ".join(sentences))], max_words=20)
+    chunks = chunk_blocks([Block("paragraph", " ".join(sentences))], max_size=20)
     assert all(c.word_count <= 20 for c in chunks)
     assert all(c.text.endswith(".") and c.text.startswith("Sentence") for c in chunks)
     assert " ".join(c.text for c in chunks) == " ".join(sentences)
@@ -81,13 +81,13 @@ def test_a_long_paragraph_is_split_between_sentences() -> None:
 
 
 def test_a_sentence_longer_than_the_limit_is_split_between_words() -> None:
-    chunks = chunk_blocks([Block("paragraph", words(25))], max_words=10)
+    chunks = chunk_blocks([Block("paragraph", words(25))], max_size=10)
     assert [c.word_count for c in chunks] == [10, 10, 5]
     assert " ".join(c.text for c in chunks) == words(25)
 
 
 def test_a_long_list_item_keeps_its_marker_in_every_part() -> None:
-    chunks = chunk_blocks([Block("list_item", words(30), level=1)], max_words=10)
+    chunks = chunk_blocks([Block("list_item", words(30), level=1)], max_size=10)
     assert len(chunks) > 1
     assert all(c.text.startswith("  - ") and c.word_count <= 10 for c in chunks)
 
@@ -95,7 +95,7 @@ def test_a_long_list_item_keeps_its_marker_in_every_part() -> None:
 def test_a_big_table_is_split_by_rows_and_every_part_repeats_the_header() -> None:
     header = "Plan | Window | Fee"
     rows = [f"Plan{i} | {i} days | {i} USD" for i in range(12)]
-    chunks = chunk_blocks([Block("table", "\n".join([header, *rows]))], max_words=25)
+    chunks = chunk_blocks([Block("table", "\n".join([header, *rows]))], max_size=25)
     assert len(chunks) > 1
     assert all(c.text.split("\n")[0] == header for c in chunks)
     assert all(c.word_count <= 25 for c in chunks)
@@ -104,13 +104,42 @@ def test_a_big_table_is_split_by_rows_and_every_part_repeats_the_header() -> Non
 
 def test_pages_cover_every_block_in_the_chunk() -> None:
     pages = [["First page has five words."], ["Second page has five words."], ["Third page."]]
-    chunks = chunk_blocks(parse(make_pdf(pages), "a.pdf").blocks, max_words=10)
+    chunks = chunk_blocks(parse(make_pdf(pages), "a.pdf").blocks, max_size=10)
     assert [(c.page_start, c.page_end) for c in chunks] == [(1, 2), (3, 3)]
+
+
+def test_the_heading_path_comes_out_of_the_budget() -> None:
+    blocks = [Block("heading", words(4, "h"), 1), Block("paragraph", words(30))]
+    chunks = chunk_blocks(blocks, max_size=20)
+    # "h0 h1 h2 h3" is 4 words, so the body gets 16 per chunk and embedding text fits 20.
+    assert [c.word_count for c in chunks] == [16, 14]
+    assert all(count_words(c.embedding_text()) <= 20 for c in chunks)
+
+
+def test_a_very_long_heading_path_still_leaves_half_the_budget() -> None:
+    blocks = [Block("heading", words(50, "h"), 1), Block("paragraph", words(30))]
+    assert [c.word_count for c in chunk_blocks(blocks, max_size=20)] == [10, 10, 10]
+
+
+def test_sizes_come_from_the_counter() -> None:
+    def characters(text: str) -> int:
+        return len(text.replace(" ", ""))
+
+    chunks = chunk_blocks([Block("paragraph", "aaaa bbbb cccc dddd")], 10, characters)
+    assert [c.text for c in chunks] == ["aaaa bbbb", "cccc dddd"]
+
+
+def test_a_word_bigger_than_the_limit_is_cut() -> None:
+    def characters(text: str) -> int:
+        return len(text.replace(" ", ""))
+
+    chunks = chunk_blocks([Block("paragraph", "x" * 25)], 10, characters)
+    assert [c.text for c in chunks] == ["x" * 10, "x" * 10, "x" * 5]
 
 
 def test_the_limit_must_be_usable() -> None:
     with pytest.raises(ValueError, match="at least 10"):
-        chunk_blocks([Block("paragraph", "x")], max_words=9)
+        chunk_blocks([Block("paragraph", "x")], max_size=9)
 
 
 # ---------------------------------------------------------------- properties over random docs
@@ -135,12 +164,16 @@ def _path_at(blocks: list[Block], position: int) -> tuple[str, ...]:
 
 @settings(max_examples=300, deadline=None)
 @given(st.lists(_block, max_size=25), st.integers(10, 40))
-def test_properties_hold_for_any_document(blocks: list[Block], max_words: int) -> None:
-    chunks = chunk_blocks(blocks, max_words)
+def test_properties_hold_for_any_document(blocks: list[Block], max_size: int) -> None:
+    chunks = chunk_blocks(blocks, max_size)
     body = [b for b in blocks if b.kind != "heading"]
 
-    # 1. No chunk is over the limit, and none is empty.
-    assert all(0 < c.word_count <= max_words for c in chunks)
+    # 1. No chunk is empty or over its section's budget, so what gets embedded (heading
+    #    path included) is within max_size whenever the path takes at most half of it.
+    for c in chunks:
+        assert 0 < c.word_count <= section_limit(c.heading_path, max_size)
+        if count_words(" > ".join(c.heading_path)) <= max_size // 2:
+            assert count_words(c.embedding_text()) <= max_size
     # 2. Every word of every non-heading block appears once, in order (list markers aside).
     chunk_words = [w for c in chunks for w in c.text.split() if w != "-"]
     assert chunk_words == [w for b in body for w in b.text.split()]
