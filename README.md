@@ -4,8 +4,8 @@ Document Q&A that answers only from your documents, cites the passages it used, 
 when the documents don't contain the answer, and measures its own accuracy on every
 change.
 
-**Status:** under construction. Features 1–5 of 8 (scaffold, ingestion, chunking, embeddings, retrieval) are done, and
-feature 6 has its extractive answers (the optional LLM mode is next);
+**Status:** under construction. Features 1–6 of 8 (scaffold, ingestion, chunking, embeddings, retrieval, grounded
+answers) are done;
 the rest is listed below as it is built.
 
 ## Design in one paragraph
@@ -27,7 +27,7 @@ in CI and fails the build if retrieval quality drops.
 | 3 | Heading-aware chunking with source, section and page metadata | Done |
 | 4 | Embeddings behind a provider interface (local open model by default; no API key) | Done |
 | 5 | Hybrid retrieval: pgvector HNSW + full-text search, merged by reciprocal-rank fusion | Done |
-| 6 | Grounded answers: citations, refusal, defences against instructions hidden in documents | In progress (extractive done) |
+| 6 | Grounded answers: citations, refusal, defences against instructions hidden in documents | Done |
 | 7 | Evaluation suite in CI: recall@k, MRR, groundedness, refusal accuracy | Planned |
 | 8 | API, React/TypeScript UI, documentation | Planned |
 
@@ -74,6 +74,13 @@ in CI and fails the build if retrieval quality drops.
     - Sentences are scored by similarity to the question, with their heading path for context. If none reaches the model's threshold, the answer is a refusal ("The documents don't contain an answer to this question.") instead of a guess.
     - Sentences that read like instructions to an AI ("ignore previous instructions…") are never quoted and are listed in `Answer.ignored`. This is a pattern check: it catches common phrasings, not every possible one.
     - The refusal threshold for `bge-small-en-v1.5` is 0.7, calibrated on a small set in CI: answerable questions scored 0.76–0.83 and an unrelated one 0.51, while 0.6 let an on-topic but unanswerable question through. The evaluation suite (feature 7) measures refusal accuracy on a larger set. Similarity alone cannot catch every on-topic question the documents don't answer.
+- **Optional LLM answers** (`src/grounded_rag/generate.py`):
+    - A local model served by [Ollama](https://ollama.com) (no API key) can write the answer instead. It must reply in JSON with a quote from a numbered passage for every citation.
+    - The reply is accepted only if every quote is found word for word in the passage it names, every `[n]` marker matches a citation, and no quote is instruction-like text. Otherwise the extractive answer is shown, with the reason in `Answer.note`. The same happens if the model is not running.
+    - Before passages are sent, instruction-like sentences are removed, and the system prompt tells the model that passages are data, not instructions.
+    - The model is only asked when the extractive step found a passage close enough to the question, so both modes refuse the same questions.
+    - What is guaranteed: every quote shown is real text from the cited passage. The model's own wording around the quotes is not checked; extractive mode is the one where every word comes from the documents.
+    - Tested against a fake Ollama server speaking its HTTP API and a scripted fake model; not yet run against a real model in CI.
 
 ## Development
 
