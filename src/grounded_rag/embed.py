@@ -91,7 +91,7 @@ class FastEmbedEmbedder:
         model: str = "BAAI/bge-small-en-v1.5",
         chunk_size: int = 256,
         batch_size: int = 32,
-        min_answer_similarity: float = 0.6,
+        min_answer_similarity: float = 0.7,
     ) -> None:
         if chunk_size > self.MAX_TOKENS - 2:  # [CLS] and [SEP] are added to every input
             raise ValueError(
@@ -100,9 +100,10 @@ class FastEmbedEmbedder:
         self.model = model
         self.chunk_size = chunk_size
         self.batch_size = batch_size
-        # Provisional: bge-small-en-v1.5 rates related text well above unrelated text, but
-        # where to cut is an empirical question. The evaluation suite measures refusal
-        # accuracy at this value.
+        # Calibrated on a small set (tests/test_model.py): questions the documents answer
+        # scored 0.76-0.83, an unrelated one 0.51, and 0.6 let at least one unanswerable
+        # but on-topic question through. The evaluation suite measures refusal accuracy
+        # on a larger set.
         self.min_answer_similarity = min_answer_similarity
         self._embedding: Any = None
         self._tokenizer: Tokenizer | None = None

@@ -149,11 +149,15 @@ def test_answers_cite_the_right_sentence_and_unrelated_questions_are_refused(
         answers = {q: answer_question(conn, model, q) for q, _ in ANSWERABLE}
         refusals = {q: answer_question(conn, model, q) for q in UNANSWERABLE}
         assert all(verify_citations(conn, a) for a in answers.values())
-    scores: dict[str, float | None] = {q: a.best_score for q, a in {**answers, **refusals}.items()}
-    # The scores are in the failure message so the threshold can be recalibrated.
+    # Every score goes into the failure message as plain text (pytest shortens a dict),
+    # so a failure says exactly where the threshold should move.
+    report = f"threshold {model.min_answer_similarity}\n" + "\n".join(
+        f"{a.best_score or float('nan'):.4f}  {'refused ' if a.refused else 'answered'}  {q}"
+        for q, a in {**answers, **refusals}.items()
+    )
     for question, expected in ANSWERABLE:
         answer = answers[question]
-        assert not answer.refused, scores
-        assert answer.citations[0].quote.startswith(expected), scores
+        assert not answer.refused, report
+        assert answer.citations[0].quote.startswith(expected), report
     for question in UNANSWERABLE:
-        assert refusals[question].refused, scores
+        assert refusals[question].refused, report

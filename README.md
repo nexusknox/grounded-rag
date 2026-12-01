@@ -73,7 +73,7 @@ in CI and fails the build if retrieval quality drops.
     - Each citation records the file, heading path, pages, chunk and the exact character range of the quote; `verify_citations` checks every quote against the stored text.
     - Sentences are scored by similarity to the question, with their heading path for context. If none reaches the model's threshold, the answer is a refusal ("The documents don't contain an answer to this question.") instead of a guess.
     - Sentences that read like instructions to an AI ("ignore previous instructions…") are never quoted and are listed in `Answer.ignored`. This is a pattern check: it catches common phrasings, not every possible one.
-    - The refusal threshold for `bge-small-en-v1.5` (0.6) is provisional; the evaluation suite (feature 7) measures refusal accuracy at that value.
+    - The refusal threshold for `bge-small-en-v1.5` is 0.7, calibrated on a small set in CI: answerable questions scored 0.76–0.83 and an unrelated one 0.51, while 0.6 let an on-topic but unanswerable question through. The evaluation suite (feature 7) measures refusal accuracy on a larger set. Similarity alone cannot catch every on-topic question the documents don't answer.
 
 ## Development
 
