@@ -3,7 +3,10 @@
 These download the model, so they run only with GROUNDED_RAG_MODEL_TESTS=1; CI sets it.
 """
 
+import json
 import math
+import os
+from pathlib import Path
 
 import psycopg
 import pytest
@@ -11,6 +14,7 @@ import pytest
 from grounded_rag.answer import answer_question, verify_citations
 from grounded_rag.chunk import chunk_blocks
 from grounded_rag.embed import FastEmbedEmbedder
+from grounded_rag.evaluate import evaluate, load_dataset
 from grounded_rag.ingest import ingest
 from grounded_rag.migrations import migrate
 from grounded_rag.parse import Block
@@ -161,3 +165,19 @@ def test_answers_cite_the_right_sentence_and_unrelated_questions_are_refused(
         assert answer.citations[0].quote.startswith(expected), report
     for question in UNANSWERABLE:
         assert refusals[question].refused, report
+
+
+def test_evaluation_suite_meets_its_thresholds(database_url: str, model: FastEmbedEmbedder) -> None:
+    """The full evaluation with the real model. The report is written where CI shows it
+    (GROUNDED_RAG_EVAL_REPORT and the run summary), pass or fail."""
+    root = Path(__file__).parent.parent
+    migrate(database_url)
+    with psycopg.connect(database_url, autocommit=True) as conn:
+        report = evaluate(conn, model, load_dataset(root / "eval"))
+    text = report.markdown()
+    for variable in ("GROUNDED_RAG_EVAL_REPORT", "GITHUB_STEP_SUMMARY"):
+        if path := os.environ.get(variable):
+            with open(path, "a", encoding="utf-8") as out:
+                out.write(text + "\n")
+    thresholds = json.loads((root / "eval" / "thresholds.json").read_text())
+    assert report.failures(thresholds) == [], text

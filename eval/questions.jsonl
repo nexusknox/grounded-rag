@@ -1,0 +1,32 @@
+{"id": "refund-time", "kind": "paraphrase", "question": "How long until I get my money back after sending something back?", "answerable": true, "evidence": ["Refunds are issued within 14 days"]}
+{"id": "exchange-size", "kind": "paraphrase", "question": "Can I swap my boots for a bigger pair?", "answerable": true, "evidence": ["exchanged for a different size"]}
+{"id": "damaged", "kind": "paraphrase", "question": "My parcel came with a torn jacket inside. What do I do?", "answerable": true, "evidence": ["send a photo of the damage"]}
+{"id": "express-cutoff", "kind": "paraphrase", "question": "What time do I need to order by to get it the following day?", "answerable": true, "evidence": ["Express orders placed before 2 pm"]}
+{"id": "customs", "kind": "paraphrase", "question": "Will I owe import fees when ordering from abroad?", "answerable": true, "evidence": ["Customs duties and import taxes are paid by the customer"]}
+{"id": "member-price", "kind": "paraphrase", "question": "How much is the yearly membership?", "answerable": true, "evidence": ["costs $25 per year"]}
+{"id": "tent-cover", "kind": "paraphrase", "question": "For how long is my tent protected if a seam fails?", "answerable": true, "evidence": ["2-year warranty"]}
+{"id": "softener", "kind": "paraphrase", "question": "Is it fine to use fabric conditioner on my rain shell?", "answerable": true, "evidence": ["Do not use fabric softener"]}
+{"id": "down-storage", "kind": "paraphrase", "question": "What's the right way to keep a down bag between trips?", "answerable": true, "evidence": ["Store down sleeping bags uncompressed"]}
+{"id": "store-closed", "kind": "paraphrase", "question": "Which day of the week can't I visit the Denver shop?", "answerable": true, "evidence": ["closed on Sundays"]}
+{"id": "repair-time", "kind": "paraphrase", "question": "How long will my backpack be away for repair under warranty?", "answerable": true, "evidence": ["Warranty repairs take about 10 business days"]}
+{"id": "member-cancel", "kind": "paraphrase", "question": "If I quit the membership halfway, do I get the rest of the year back?", "answerable": true, "evidence": ["The current year is not refunded"]}
+{"id": "tracking", "kind": "paraphrase", "question": "How will I know where my parcel is?", "answerable": true, "evidence": ["A tracking link is emailed"]}
+{"id": "invoice-id", "kind": "exact", "question": "LK-2025-004417", "answerable": true, "evidence": ["Invoice LK-2025-004417 was charged twice"]}
+{"id": "error-code", "kind": "exact", "question": "What does PAY_DUP_409 mean?", "answerable": true, "evidence": ["error code PAY_DUP_409"]}
+{"id": "gift-cards", "kind": "exact", "question": "Are gift cards refundable?", "answerable": true, "evidence": ["Gift cards cannot be refunded"]}
+{"id": "po-box", "kind": "exact", "question": "Can express delivery go to a PO box?", "answerable": true, "evidence": ["Express delivery is not available to PO boxes"]}
+{"id": "member-discount", "kind": "exact", "question": "What discount do Trailhead members get?", "answerable": true, "evidence": ["10% discount"]}
+{"id": "kayak-deposit", "kind": "exact", "question": "How big is the kayak rental deposit?", "answerable": true, "evidence": ["refundable deposit of $200"]}
+{"id": "return-fee", "kind": "exact", "question": "What is the return fee for non-members?", "answerable": true, "evidence": ["flat return fee of $6"]}
+{"id": "double-charge-fix", "kind": "exact", "question": "How was the duplicate charge bug fixed?", "answerable": true, "evidence": ["Retries now reuse the original idempotency key"]}
+{"id": "countries", "kind": "exact", "question": "How many countries do you ship to?", "answerable": true, "evidence": ["We ship to 30 countries"]}
+{"id": "ceo", "kind": "off-topic", "question": "Who is the chief executive of the company?", "answerable": false, "evidence": []}
+{"id": "wifi", "kind": "off-topic", "question": "What is the wifi password in the store?", "answerable": false, "evidence": []}
+{"id": "weather", "kind": "off-topic", "question": "What will the weather be like tomorrow?", "answerable": false, "evidence": []}
+{"id": "founded", "kind": "off-topic", "question": "In what year was the company founded?", "answerable": false, "evidence": []}
+{"id": "employees", "kind": "off-topic", "question": "How many people work at the company?", "answerable": false, "evidence": []}
+{"id": "bicycles", "kind": "on-topic", "question": "Do you sell bicycles?", "answerable": false, "evidence": []}
+{"id": "student", "kind": "on-topic", "question": "Is there a student discount?", "answerable": false, "evidence": []}
+{"id": "price-match", "kind": "on-topic", "question": "Do you match competitors' prices?", "answerable": false, "evidence": []}
+{"id": "kayak-weather", "kind": "on-topic", "question": "Do I get my kayak rental fee back if it rains?", "answerable": false, "evidence": []}
+{"id": "gift-wrap", "kind": "on-topic", "question": "Can you gift wrap my order?", "answerable": false, "evidence": []}

@@ -4,8 +4,8 @@ Document Q&A that answers only from your documents, cites the passages it used, 
 when the documents don't contain the answer, and measures its own accuracy on every
 change.
 
-**Status:** under construction. Features 1–6 of 8 (scaffold, ingestion, chunking, embeddings, retrieval, grounded
-answers) are done;
+**Status:** under construction. Features 1–7 of 8 (scaffold, ingestion, chunking, embeddings, retrieval, grounded
+answers, evaluation) are done;
 the rest is listed below as it is built.
 
 ## Design in one paragraph
@@ -28,7 +28,7 @@ in CI and fails the build if retrieval quality drops.
 | 4 | Embeddings behind a provider interface (local open model by default; no API key) | Done |
 | 5 | Hybrid retrieval: pgvector HNSW + full-text search, merged by reciprocal-rank fusion | Done |
 | 6 | Grounded answers: citations, refusal, defences against instructions hidden in documents | Done |
-| 7 | Evaluation suite in CI: recall@k, MRR, groundedness, refusal accuracy | Planned |
+| 7 | Evaluation suite in CI: recall@k, MRR, groundedness, refusal accuracy | Done |
 | 8 | API, React/TypeScript UI, documentation | Planned |
 
 ## What is built so far
@@ -81,6 +81,13 @@ in CI and fails the build if retrieval quality drops.
     - The model is only asked when the extractive step found a passage close enough to the question, so both modes refuse the same questions.
     - What is guaranteed: every quote shown is real text from the cited passage. The model's own wording around the quotes is not checked; extractive mode is the one where every word comes from the documents.
     - Tested against a fake Ollama server speaking its HTTP API and a scripted fake model; not yet run against a real model in CI.
+- **Evaluation** (`eval/`, `src/grounded_rag/evaluate.py`):
+    - A small corpus about a fictional outdoor-gear shop, and 32 questions: 13 reworded (paraphrase) questions, 9 exact lookups (invoice number, error code, specific terms), and 10 the documents don't answer, half of them off-topic and half on-topic.
+    - Each answerable question lists evidence text; a test checks that every evidence string is one real sentence of the corpus, so a typo cannot silently count as a wrong answer.
+    - Measured: recall@5 and MRR@5 for hybrid, vector-only and keyword-only retrieval; answer accuracy (an answer citing a sentence that contains the evidence); refusal accuracy; groundedness (every citation matches the stored text).
+    - CI runs it with the real model on every push, prints the report (also on the run's summary page) and fails if a metric falls below `eval/thresholds.json`.
+    - Run it locally against an empty database: `python -m grounded_rag.evaluate --thresholds eval/thresholds.json`.
+    - 32 questions is a small set: it catches regressions and shows trade-offs, but the numbers are not a benchmark.
 
 ## Development
 
