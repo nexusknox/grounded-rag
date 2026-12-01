@@ -1,6 +1,9 @@
-# Local development database: PostgreSQL 16 with pgvector.
+# Run everything:          docker compose up --build    then open http://localhost:8000
+# Database only (for development and tests):
 #   docker compose up -d db
 #   export DATABASE_URL=postgresql://rag:rag@localhost:5432/rag
+name: grounded-rag  # fixes image names, e.g. grounded-rag-app
+
 services:
   db:
     image: pgvector/pgvector:0.8.2-pg16
@@ -17,6 +20,20 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  app:
+    build: .
+    environment:
+      DATABASE_URL: postgresql://rag:rag@db:5432/rag
+      # Optional LLM answers through Ollama running on the host:
+      # GENERATOR: ollama
+      # OLLAMA_MODEL: llama3.2
+      # OLLAMA_URL: http://host.docker.internal:11434
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
 
 volumes:
   rag-data:

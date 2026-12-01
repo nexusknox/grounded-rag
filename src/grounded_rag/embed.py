@@ -120,9 +120,12 @@ class FastEmbedEmbedder:
         # The same model's tokenizer through the public tokenizers API, with truncation
         # off: fastembed's own copy truncates at 512, which would hide oversized chunks.
         if self._tokenizer is None:
+            from huggingface_hub import hf_hub_download  # noqa: PLC0415
             from tokenizers import Tokenizer  # noqa: PLC0415
 
-            tokenizer = Tokenizer.from_pretrained(self.model)
+            # hf_hub_download reuses a cached file and honours HF_HUB_OFFLINE=1, so a
+            # container that fetched the model at build time needs no network.
+            tokenizer = Tokenizer.from_file(hf_hub_download(self.model, "tokenizer.json"))
             tokenizer.no_truncation()
             tokenizer.no_padding()
             self._tokenizer = tokenizer

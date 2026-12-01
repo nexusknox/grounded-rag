@@ -80,3 +80,39 @@ jobs:
         run: npm test
       - name: Build
         run: npm run build
+
+  docker:
+    # Builds the image and checks the whole stack (database, API, real model, UI)
+    # works together from a clean start.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build and start
+        run: docker compose up --build --detach --wait --wait-timeout 180
+      - name: Upload a document and ask a question
+        run: |
+          curl -fsS -F "file=@eval/corpus/returns-policy.md" http://localhost:8000/api/documents
+          curl -fsS -X POST http://localhost:8000/api/ask \
+            -H "Content-Type: application/json" \
+            -d '{"question": "Are gift cards refundable?"}' > answer.json
+          python3 - <<'PY'
+          import json
+          answer = json.load(open("answer.json"))
+          print(json.dumps(answer, indent=2))
+          assert not answer["refused"], "the question should be answered"
+          assert any("Gift cards cannot be refunded" in c["quote"] for c in answer["citations"])
+          PY
+      - name: The web UI is served
+        run: curl -fsS http://localhost:8000/ | grep -q '<div id="root">'
+      - name: The model works with no network (it was downloaded at build time)
+        run: >
+          docker run --rm --network none grounded-rag-app
+          python -c "from grounded_rag.embed import FastEmbedEmbedder as F; m = F();
+          print(m.count('offline check'), len(m.embed_query('offline check')))"
+      - name: Logs
+        if: failure()
+        run: docker compose logs
+      - name: Stop
+        if: always()
+        run: docker compose down --volumes
