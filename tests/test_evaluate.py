@@ -6,7 +6,7 @@ from pathlib import Path
 import psycopg
 import pytest
 
-from grounded_rag.answer import sentence_spans
+from grounded_rag.answer import answer_question, sentence_spans
 from grounded_rag.embed import HashingEmbedder
 from grounded_rag.evaluate import (
     MODES,
@@ -75,41 +75,70 @@ def test_bad_datasets_are_rejected(tmp_path: Path) -> None:
 
 
 def outcome(
-    answerable: bool, rank: int | None = None, *, refused: bool = False, correct: bool = False
+    answerable: bool, rank: int | None, score: float, *, evidence_cited: bool = True
 ) -> Outcome:
-    question = Question("q", "exact", "q?", answerable, ("e",) if answerable else ())
-    o = Outcome(question, refused=refused, answer_correct=correct)
+    question = Question("q", "exact", "q?", answerable, ("refund",) if answerable else ())
+    quote = "Refunds take 14 days." if evidence_cited else "Orders ship fast."
+    o = Outcome(question, best_score=score, cited=[(quote, score)])
     o.first_relevant_rank = {m: rank for m in MODES} if answerable else {}
     return o
 
 
-def test_metrics() -> None:
+def test_metrics_at_the_report_threshold_and_across_thresholds() -> None:
     report = Report(
         "m",
         5,
+        0.7,
         [
-            outcome(True, 1, correct=True),
-            outcome(True, 2, correct=True),
-            outcome(True, None, refused=True),
-            outcome(True, 4),
-            outcome(False, refused=True),
-            outcome(False),
+            outcome(True, 1, 0.80),  # correct
+            outcome(True, 2, 0.75),  # correct
+            outcome(True, None, 0.60),  # refused at 0.7, correct at 0.55
+            outcome(True, 4, 0.90, evidence_cited=False),  # answered with the wrong sentence
+            outcome(False, None, 0.50),  # refused
+            outcome(False, None, 0.80),  # answered: should have been refused
         ],
     )
     assert report.recall("hybrid") == pytest.approx(3 / 4)
     assert report.mrr("hybrid") == pytest.approx((1 + 1 / 2 + 0 + 1 / 4) / 4)
-    assert report.answer_accuracy() == pytest.approx(2 / 4)
-    assert report.refusal_accuracy() == pytest.approx(1 / 2)
+    assert (report.answer_accuracy(), report.refusal_accuracy()) == (2 / 4, 1 / 2)
+    assert (report.answer_accuracy(0.55), report.refusal_accuracy(0.55)) == (3 / 4, 1 / 2)
+    assert (report.answer_accuracy(0.85), report.refusal_accuracy(0.85)) == (0, 1)
     assert report.groundedness() == 1.0
     report.outcomes[0].grounded = False
-    assert report.groundedness() == pytest.approx(3 / 4)  # four answers were given
+    assert report.groundedness() == pytest.approx(5 / 6)
 
     failures = report.failures({"_comment": 1, "answer_accuracy": 0.6, "hybrid_recall_at_5": 0.7})
     assert failures == ["answer_accuracy is 0.500, below the minimum 0.6"]
     text = report.markdown()
     assert "| hybrid | 0.75 | 0.44 |" in text
     assert "| answer accuracy | 0.50 |" in text
+    assert "| 0.700 (used) | 0.50 | 0.50 |" in text
+    assert "| 0.850 | 0.00 | 1.00 |" in text
     assert "answered (should refuse)" in text
+
+
+def test_a_question_with_nothing_retrieved_counts_as_refused() -> None:
+    o = Outcome(Question("q", "off-topic", "q?", False, ()))
+    assert o.refused(0.0)
+    assert not o.correct(0.0)
+
+
+def test_judging_later_matches_answering_with_the_threshold(database_url: str) -> None:
+    # The sweep is only honest if applying a threshold afterwards gives exactly what
+    # answering with that threshold gives. Check it question by question.
+    migrate(database_url)
+    embedder = HashingEmbedder()
+    dataset = load_dataset(EVAL)
+    with psycopg.connect(database_url, autocommit=True) as conn:
+        report = evaluate(conn, embedder, dataset)
+        for threshold in (0.1, 0.2, 0.3, 0.45):
+            for o in report.outcomes:
+                direct = answer_question(
+                    conn, embedder, o.question.question, min_similarity=threshold
+                )
+                assert o.refused(threshold) == direct.refused, (o.question.id, threshold)
+                kept = [q for q, s in o.cited if s >= threshold]
+                assert kept == ([] if direct.refused else [c.quote for c in direct.citations])
 
 
 # ------------------------------------------------------------------------------ running it

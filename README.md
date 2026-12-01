@@ -87,7 +87,30 @@ in CI and fails the build if retrieval quality drops.
     - Measured: recall@5 and MRR@5 for hybrid, vector-only and keyword-only retrieval; answer accuracy (an answer citing a sentence that contains the evidence); refusal accuracy; groundedness (every citation matches the stored text).
     - CI runs it with the real model on every push, prints the report (also on the run's summary page) and fails if a metric falls below `eval/thresholds.json`.
     - Run it locally against an empty database: `python -m grounded_rag.evaluate --thresholds eval/thresholds.json`.
+    - The report also shows answer and refusal accuracy across refusal thresholds (0.50–0.85), computed exactly from one run, so the threshold can be chosen from the trade-off.
     - 32 questions is a small set: it catches regressions and shows trade-offs, but the numbers are not a benchmark.
+
+### Measured results
+
+With `BAAI/bge-small-en-v1.5` and refusal threshold 0.7, in CI run 46547004949:
+
+| Retrieval | recall@5 | MRR@5 |
+|:--|--:|--:|
+| hybrid | 1.00 | 0.95 |
+| vector only | 1.00 | 0.98 |
+| keyword only | 0.91 | 0.84 |
+
+| Answers | |
+|:--|--:|
+| answer accuracy | 0.73 (16 of 22) |
+| refusal accuracy | 0.90 (9 of 10) |
+| groundedness | 1.00 |
+
+What this shows:
+
+- **Hybrid retrieval did not beat vector search on this set.** The embedding model already found the exact identifiers, so keyword search added nothing, and once it pushed a vector-found passage from rank 1 to rank 3. Hybrid stays the default because keyword search guards terms a model may not have seen, but this set does not demonstrate that benefit.
+- **Retrieval is not the weak point; deciding when to answer is.** The right passage was in the top 5 for every answerable question. Of the six answers marked wrong, four were refusals of answerable questions that scored 0.62–0.67 (including a bare invoice number, which embeds poorly even though keyword search ranked it first), and two picked a related but wrong sentence.
+- **Similarity scores of answerable and unanswerable questions overlap** (0.62–0.89 against 0.46–0.83). The worst case: "Do I get my kayak rental fee back if it rains?" scored 0.83 against the kayak rental passage, which does not say. A similarity threshold trades wrong answers against wrong refusals; it cannot remove both.
 
 ## Development
 

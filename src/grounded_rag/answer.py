@@ -132,7 +132,11 @@ def _citation(number: int, c: _Candidate) -> Citation:
     )
 
 
-def extractive_answer(question: str, hits: Sequence[Hit], embedder: Embedder) -> Answer:
+def extractive_answer(
+    question: str, hits: Sequence[Hit], embedder: Embedder, min_similarity: float | None = None
+) -> Answer:
+    """`min_similarity` overrides the embedder's threshold (the evaluation uses this)."""
+    threshold = embedder.min_answer_similarity if min_similarity is None else min_similarity
     candidates: list[_Candidate] = []
     ignored: list[_Candidate] = []
     pending: list[tuple[Hit, int, int]] = []
@@ -154,14 +158,14 @@ def extractive_answer(question: str, hits: Sequence[Hit], embedder: Embedder) ->
         candidates.append(_Candidate(hit, start, end, _cosine(query, vector)))
     candidates.sort(key=lambda c: -c.score)
     best = candidates[0].score
-    if best < embedder.min_answer_similarity:
+    if best < threshold:
         return Answer(question, REFUSAL, [], refused=True, best_score=best, ignored=flagged)
 
     chosen: list[_Candidate] = []
     for c in candidates:
         if len(chosen) == MAX_SENTENCES or c.score < best - SCORE_MARGIN:
             break
-        if c.score >= embedder.min_answer_similarity and c.quote not in {x.quote for x in chosen}:
+        if c.score >= threshold and c.quote not in {x.quote for x in chosen}:
             chosen.append(c)
     citations = [_citation(n, c) for n, c in enumerate(chosen, start=1)]
     text = " ".join(f"{c.quote} [{c.number}]" for c in citations)
@@ -169,10 +173,16 @@ def extractive_answer(question: str, hits: Sequence[Hit], embedder: Embedder) ->
 
 
 def answer_question(
-    conn: psycopg.Connection, embedder: Embedder, question: str, *, k: int = 5
+    conn: psycopg.Connection,
+    embedder: Embedder,
+    question: str,
+    *,
+    k: int = 5,
+    min_similarity: float | None = None,
 ) -> Answer:
     """Retrieve passages for the question and answer from them (extractive)."""
-    return extractive_answer(question, retrieve(conn, embedder, question, k=k), embedder)
+    hits = retrieve(conn, embedder, question, k=k)
+    return extractive_answer(question, hits, embedder, min_similarity)
 
 
 def verify_citations(conn: psycopg.Connection, answer: Answer) -> bool:

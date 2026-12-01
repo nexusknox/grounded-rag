@@ -15,6 +15,12 @@ Metrics:
 * refusal accuracy: unanswerable questions that were refused;
 * groundedness: answers whose every citation matches the stored text exactly.
 
+Answers are computed once with the refusal threshold switched off, keeping each cited
+sentence's score. The result at any threshold t follows exactly: the question is refused
+if its best score is below t, and otherwise cites the sentences scoring at least t. So
+the report also shows answer and refusal accuracy across a range of thresholds: the
+trade-off the threshold is chosen from.
+
 Run: python -m grounded_rag.evaluate --embedder fastembed  (needs an empty database in
 DATABASE_URL). It prints a Markdown report and exits with 1 if a threshold is missed.
 """
@@ -88,17 +94,30 @@ def load_dataset(directory: Path = DEFAULT_DIRECTORY) -> Dataset:
 class Outcome:
     question: Question
     first_relevant_rank: dict[str, int | None] = field(default_factory=dict)  # per mode
-    refused: bool = False
-    answer_correct: bool = False
+    best_score: float | None = None  # None: nothing was retrieved
+    cited: list[tuple[str, float]] = field(default_factory=list)  # (quote, score), no threshold
     grounded: bool = True
-    answer: str = ""
-    best_score: float | None = None
+
+    def refused(self, threshold: float) -> bool:
+        return self.best_score is None or self.best_score < threshold
+
+    def correct(self, threshold: float) -> bool:
+        """Answered, with a citation at or above the threshold that holds the evidence."""
+        return (
+            self.question.answerable
+            and not self.refused(threshold)
+            and any(s >= threshold and contains(q, self.question.evidence) for q, s in self.cited)
+        )
+
+
+SWEEP = tuple(round(0.5 + 0.025 * i, 3) for i in range(15))  # 0.500 ... 0.850
 
 
 @dataclass
 class Report:
     model: str
     k: int
+    threshold: float  # the refusal threshold the headline answer metrics use
     outcomes: list[Outcome]
 
     def _answerable(self) -> list[Outcome]:
@@ -112,16 +131,18 @@ class Report:
         rows = self._answerable()
         return sum(1 / r for o in rows if (r := o.first_relevant_rank[mode])) / len(rows)
 
-    def answer_accuracy(self) -> float:
+    def answer_accuracy(self, threshold: float | None = None) -> float:
+        t = self.threshold if threshold is None else threshold
         rows = self._answerable()
-        return sum(o.answer_correct for o in rows) / len(rows)
+        return sum(o.correct(t) for o in rows) / len(rows)
 
-    def refusal_accuracy(self) -> float:
+    def refusal_accuracy(self, threshold: float | None = None) -> float:
+        t = self.threshold if threshold is None else threshold
         rows = [o for o in self.outcomes if not o.question.answerable]
-        return sum(o.refused for o in rows) / len(rows)
+        return sum(o.refused(t) for o in rows) / len(rows)
 
     def groundedness(self) -> float:
-        answered = [o for o in self.outcomes if not o.refused]
+        answered = [o for o in self.outcomes if o.cited]
         return sum(o.grounded for o in answered) / len(answered) if answered else 1.0
 
     def metrics(self) -> dict[str, float]:
@@ -160,15 +181,28 @@ class Report:
             f"| refusal accuracy | {self.refusal_accuracy():.2f} |",
             f"| groundedness | {self.groundedness():.2f} |",
             "",
+            f"Answer metrics use the refusal threshold {self.threshold}. Across thresholds:",
+            "",
+            "| Threshold | answer accuracy | refusal accuracy |",
+            "|--:|--:|--:|",
+            *(
+                f"| {t:.3f}{' (used)' if t == self.threshold else ''}"
+                f" | {self.answer_accuracy(t):.2f} | {self.refusal_accuracy(t):.2f} |"
+                for t in sorted({*SWEEP, self.threshold})
+            ),
+            "",
             "| Question | Kind | Hybrid rank | Vector rank | Keyword rank | Result | Score |",
             "|:--|:--|--:|--:|--:|:--|--:|",
         ]
         for o in self.outcomes:
             ranks = [o.first_relevant_rank.get(m) for m in MODES]
+            refused = o.refused(self.threshold)
             if o.question.answerable:
-                result = "correct" if o.answer_correct else ("refused" if o.refused else "wrong")
+                result = (
+                    "correct" if o.correct(self.threshold) else ("refused" if refused else "wrong")
+                )
             else:
-                result = "refused" if o.refused else "answered (should refuse)"
+                result = "refused" if refused else "answered (should refuse)"
             score = f"{o.best_score:.3f}" if o.best_score is not None else "-"
             cells = " | ".join("-" if r is None else str(r) for r in ranks)
             lines.append(f"| {o.question.id} | {o.question.kind} | {cells} | {result} | {score} |")
@@ -189,18 +223,14 @@ def evaluate(conn: psycopg.Connection, embedder: Embedder, dataset: Dataset, k: 
                     (rank for rank, h in enumerate(hits, 1) if contains(h.text, question.evidence)),
                     None,
                 )
-        answer = answer_question(conn, embedder, question.question, k=k)
-        outcome.refused = answer.refused
-        outcome.answer = answer.text
+        # No threshold here: the outcome records every score, and the report applies
+        # thresholds afterwards.
+        answer = answer_question(conn, embedder, question.question, k=k, min_similarity=-1.0)
         outcome.best_score = answer.best_score
+        outcome.cited = [(c.quote, c.score) for c in answer.citations]
         outcome.grounded = verify_citations(conn, answer)
-        outcome.answer_correct = (
-            question.answerable
-            and not answer.refused
-            and any(contains(c.quote, question.evidence) for c in answer.citations)
-        )
         outcomes.append(outcome)
-    return Report(embedder.model, k, outcomes)
+    return Report(embedder.model, k, embedder.min_answer_similarity, outcomes)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

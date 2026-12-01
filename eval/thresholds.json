@@ -1,8 +1,8 @@
 {
-  "_comment": "Minimums for the evaluation with the default model (BAAI/bge-small-en-v1.5). CI fails if hybrid retrieval or answers fall below them. Set as regression floors below measured results; see the README for the measured values.",
-  "hybrid_recall_at_5": 0.9,
-  "hybrid_mrr_at_5": 0.75,
-  "answer_accuracy": 0.8,
-  "refusal_accuracy": 0.6,
+  "_comment": "Regression floors for the default model (BAAI/bge-small-en-v1.5) at refusal threshold 0.7, set just under the values measured in CI run 46547004949 (hybrid recall@5 1.00, MRR@5 0.95, answer accuracy 0.73, refusal accuracy 0.90, groundedness 1.00). They allow about one question of noise; groundedness allows none.",
+  "hybrid_recall_at_5": 0.95,
+  "hybrid_mrr_at_5": 0.9,
+  "answer_accuracy": 0.68,
+  "refusal_accuracy": 0.8,
   "groundedness": 1.0
 }
