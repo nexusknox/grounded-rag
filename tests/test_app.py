@@ -75,3 +75,19 @@ def test_embedder_defaults_to_the_local_model_and_is_validated() -> None:
     assert Settings.from_env({**url, "EMBEDDER": "hashing"}).embedder == "hashing"
     with pytest.raises(ConfigError, match="EMBEDDER must be one of fastembed, hashing"):
         Settings.from_env({**url, "EMBEDDER": "openai"})
+
+
+def test_llm_and_ui_settings() -> None:
+    url = {"DATABASE_URL": "postgresql://x"}
+    plain = Settings.from_env(url)
+    assert (plain.generator, plain.ollama_model, plain.ui_dir) == ("", "llama3.2", "")
+    custom = Settings.from_env(
+        {**url, "GENERATOR": "ollama", "OLLAMA_MODEL": "qwen2.5", "UI_DIR": "/srv/ui"}
+    )
+    assert (custom.generator, custom.ollama_model, custom.ui_dir) == (
+        "ollama",
+        "qwen2.5",
+        "/srv/ui",
+    )
+    with pytest.raises(ConfigError, match="GENERATOR must be empty or ollama"):
+        Settings.from_env({**url, "GENERATOR": "openai"})

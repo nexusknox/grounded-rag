@@ -111,6 +111,18 @@ What this shows:
 - **Hybrid retrieval did not beat vector search on this set.** The embedding model already found the exact identifiers, so keyword search added nothing, and once it pushed a vector-found passage from rank 1 to rank 3. Hybrid stays the default because keyword search guards terms a model may not have seen, but this set does not demonstrate that benefit.
 - **Retrieval is not the weak point; deciding when to answer is.** The right passage was in the top 5 for every answerable question. Of the six answers marked wrong, four were refusals of answerable questions that scored 0.62–0.67 (including a bare invoice number, which embeds poorly even though keyword search ranked it first), and two picked a related but wrong sentence.
 - **Similarity scores of answerable and unanswerable questions overlap** (0.62–0.89 against 0.46–0.83). The worst case: "Do I get my kayak rental fee back if it rains?" scored 0.83 against the kayak rental passage, which does not say. A similarity threshold trades wrong answers against wrong refusals; it cannot remove both.
+- **HTTP API** (`src/grounded_rag/app.py`), run with `uvicorn grounded_rag.app:create_app --factory`:
+
+    | Method and path | What it does |
+    |:--|:--|
+    | `POST /api/documents` | Upload a PDF, DOCX or Markdown file (multipart field `file`). 201 when stored, 200 when the same content was already there, 413 over 20 MB, 422 with a reason when the file is refused. |
+    | `GET /api/documents` | List documents, newest first, with their chunk counts. |
+    | `DELETE /api/documents/{id}` | Delete a document and its blocks, chunks and vectors. |
+    | `POST /api/search` | `{"question", "k": 1-20, "mode": "hybrid" \| "vector" \| "keyword"}`: passages with source and per-list ranks. |
+    | `POST /api/ask` | `{"question", "k", "mode": "extractive" \| "llm"}`: answer, citations, refusal flag, passages ignored as hidden instructions, and a note when an LLM answer was replaced. |
+    | `GET /health/live`, `GET /health/ready` | Liveness; readiness (database, pgvector, migrations). |
+
+    Migrations run at startup, the embedding model is loaded once, and requests share a connection pool. Settings come from the environment: `DATABASE_URL`, `EMBEDDER` (`fastembed` or `hashing`), `GENERATOR=ollama` with `OLLAMA_MODEL` and `OLLAMA_URL` for LLM mode, and `UI_DIR` to serve the web UI at `/`.
 
 ## Development
 

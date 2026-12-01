@@ -160,3 +160,43 @@ def load_embeddings(conn: psycopg.Connection, document_id: int, model: str) -> l
         (document_id, model),
     ).fetchall()
     return [json.loads(text) for (text,) in rows]
+
+
+@dataclass(frozen=True)
+class DocumentInfo:
+    id: int
+    filename: str
+    title: str
+    media_type: str
+    chunks: int
+    created_at: str  # ISO 8601
+
+
+_DOCUMENT_INFO = """
+    SELECT d.id, d.filename, d.title, d.media_type,
+           (SELECT count(*) FROM chunks c WHERE c.document_id = d.id), d.created_at
+    FROM documents d
+"""
+
+
+def _info(row: tuple) -> DocumentInfo:  # type: ignore[type-arg]
+    document_id, filename, title, media_type, chunks, created = row
+    return DocumentInfo(
+        int(document_id), filename, title, media_type, int(chunks), created.isoformat()
+    )
+
+
+def list_documents(conn: psycopg.Connection) -> list[DocumentInfo]:
+    rows = conn.execute(_DOCUMENT_INFO + " ORDER BY d.created_at DESC, d.id DESC").fetchall()
+    return [_info(row) for row in rows]
+
+
+def get_document(conn: psycopg.Connection, document_id: int) -> DocumentInfo | None:
+    row = conn.execute(_DOCUMENT_INFO + " WHERE d.id = %s", (document_id,)).fetchone()
+    return None if row is None else _info(row)
+
+
+def delete_document(conn: psycopg.Connection, document_id: int) -> bool:
+    """Delete a document with its blocks, chunks and embeddings; False if it did not exist."""
+    row = conn.execute("DELETE FROM documents WHERE id = %s RETURNING id", (document_id,))
+    return row.fetchone() is not None
