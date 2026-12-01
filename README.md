@@ -123,6 +123,12 @@ What this shows:
     | `GET /health/live`, `GET /health/ready` | Liveness; readiness (database, pgvector, migrations). |
 
     Migrations run at startup, the embedding model is loaded once, and requests share a connection pool. Settings come from the environment: `DATABASE_URL`, `EMBEDDER` (`fastembed` or `hashing`), `GENERATOR=ollama` with `OLLAMA_MODEL` and `OLLAMA_URL` for LLM mode, and `UI_DIR` to serve the web UI at `/`.
+- **Web UI** (`ui/`, React + TypeScript, built with Vite):
+    - Upload and delete documents; ask questions in either answer mode.
+    - Each `[n]` in an answer links to its quote, shown with its source (file › headings · page). Refusals, passages left out as hidden instructions, and replaced LLM answers are shown as such, not hidden.
+    - Tested with Vitest and Testing Library against a fake API (19 tests: the API client, the answer view and the main flows). CI type-checks, tests and builds it.
+    - Also checked by hand in Chromium against the real server (upload, duplicate upload, answer with citation, hidden instruction flagged, refusal, LLM-mode error, delete, narrow screen); that check is not automated.
+    - Development: `cd ui && npm install && npm run dev` (the Vite server forwards `/api` to the Python server on port 8000).
 
 ## Development
 
