@@ -200,6 +200,7 @@ def test_the_ui_is_served_when_configured(database_url: str, tmp_path: Path) -> 
         assert "grounded-rag" in with_ui.get("/").text
         assert with_ui.get("/api/documents").json() == []  # the API still wins
         assert with_ui.get("/health/live").json() == {"status": "ok"}
+        assert with_ui.get("/docs").status_code == 200  # interactive API docs
 
 
 def test_a_ui_directory_without_index_is_refused(database_url: str, tmp_path: Path) -> None:

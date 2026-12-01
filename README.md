@@ -1,102 +1,72 @@
 # grounded-rag
 
-Document Q&A that answers only from your documents, cites the passages it used, refuses
-when the documents don't contain the answer, and measures its own accuracy on every
-change.
+[![CI](https://github.com/nexusknox/grounded-rag/actions/workflows/ci.yml/badge.svg)](https://github.com/nexusknox/grounded-rag/actions/workflows/ci.yml)
 
-**Status:** under construction. Features 1–7 of 8 (scaffold, ingestion, chunking, embeddings, retrieval, grounded
-answers, evaluation) are done;
-the rest is listed below as it is built.
+Document Q&A that answers only from your documents, cites the exact sentence behind
+every answer, refuses when the documents don't contain the answer, and measures its
+own accuracy on every change.
 
-## Design in one paragraph
+![The web UI answering a question with a cited quote, and flagging a passage that tried to give instructions](docs/screenshot.png)
 
-Documents are split into chunks and stored in PostgreSQL with pgvector. A question is
-answered by hybrid retrieval (vector similarity plus PostgreSQL full-text search). By
-default, answers are **extractive**: they are built from sentences in the retrieved
-passages, each with a citation, so every word can be traced to a source. An optional
-LLM mode sits behind the same interface, with a validator that rejects answers whose
-citations don't match the retrieved text. An evaluation suite with known answers runs
-in CI and fails the build if retrieval quality drops.
+- **No API key, no GPU.** Embeddings come from a small open model run locally on CPU. An optional local LLM (through Ollama) can write answers, but nothing requires it.
+- **Every answer is checkable.** By default, answers are sentences copied from your documents, each with its file, heading path, page and character range. A test can check every citation against the stored text, and the evaluation suite does, for every answer.
+- **It says when it doesn't know.** If no passage is close enough to the question, the answer is a refusal, not a guess.
+- **Measured, not assumed.** A question set with known answers runs against the real model in CI, and the results, including the weak spots, are below.
 
-## Plan
+## Quick start
 
-| # | Feature | Status |
-|:--|:--|:--|
-| 1 | Scaffold: package, CI against a real pgvector database, migrations | Done |
-| 2 | Ingestion: PDF, DOCX (headings, lists, tables kept) and Markdown; duplicate detection | Done |
-| 3 | Heading-aware chunking with source, section and page metadata | Done |
-| 4 | Embeddings behind a provider interface (local open model by default; no API key) | Done |
-| 5 | Hybrid retrieval: pgvector HNSW + full-text search, merged by reciprocal-rank fusion | Done |
-| 6 | Grounded answers: citations, refusal, defences against instructions hidden in documents | Done |
-| 7 | Evaluation suite in CI: recall@k, MRR, groundedness, refusal accuracy | Done |
-| 8 | API, React/TypeScript UI, documentation | Planned |
+Needs Docker.
 
-## What is built so far
+```bash
+docker compose up --build
+```
 
-- **Migrations** (`src/grounded_rag/migrations.py`, SQL in `src/grounded_rag/sql/`):
-    - Files are applied in number order, once each.
-    - Each file is committed together with its record in `schema_migrations`.
-    - A PostgreSQL advisory lock stops two instances from migrating at the same time.
-    - Startup is refused if an applied file was edited, or if the database is ahead of the code.
-- **Health endpoints:**
-    - `/health/live` checks only that the process is up.
-    - `/health/ready` returns 503 with a reason (`database_unreachable`, `pgvector_missing` or `migrations_pending`). The reason never includes connection details.
+Open http://localhost:8000, add a PDF, Word or Markdown file, and ask a question. The
+first build downloads the embedding model (about 70 MB) into the image; after that, the
+app needs no internet access.
 
-- **Ingestion** (`src/grounded_rag/parse.py`, `src/grounded_rag/store.py`):
-    - PDF, DOCX and Markdown/plain text become an ordered list of blocks: headings (with level), paragraphs, list items (with nesting depth) and tables. PDF blocks keep their page number.
-    - The file type is detected from the content, not the file name.
-    - Refused with a clear message: files over 20 MB, encrypted PDFs, PDFs over 500 pages, PDFs with no text layer (scans; OCR is out of scope), non-UTF-8 text, and ZIP files that are not Word documents.
-    - DOCX safety: archives that expand past 100 MB are refused before parsing, and so is any XML part that declares a DTD. Word never writes one, and while python-docx does not resolve entities, testing showed it silently drops the text around them.
-    - Duplicates are found by a SHA-256 hash of the parsed content (block kinds, levels and text), so the same document re-saved under a different name is stored once. The insert uses `ON CONFLICT`, so this holds when the same file is uploaded several times at once.
-    - A document and its blocks are saved in one transaction: a failure leaves nothing behind.
-- **Chunking** (`src/grounded_rag/chunk.py`, `src/grounded_rag/ingest.py`):
-    - A chunk never crosses a heading. Each records its heading path (`Returns > Refunds`), the blocks it came from and its page range, so an answer can cite exactly where its text is.
-    - Whole blocks are packed up to 180 words. Only a block too big on its own is split: prose at sentence boundaries, then word boundaries; tables by rows, repeating the header row in every part.
-    - The heading path is prepended to the text that gets embedded, so a short passage keeps its topic.
-    - Size is measured with the embedding model's own tokenizer (default budget: 256 tokens, heading path included), so every chunk fits the model exactly. Counting words would not be safe: identifiers, URLs and non-English text take several tokens per word, and a test shows a word-based limit overflowing on such text.
-    - Property-based tests (Hypothesis) check, over random documents, that no chunk is over the limit, no word is lost, duplicated or reordered, and every chunk's heading path is correct.
-    - Parsing, chunking and storage happen in one call (`ingest`), and the document, its blocks and its chunks are saved in one transaction.
-- **Embeddings** (`src/grounded_rag/embed.py`):
-    - Default: `BAAI/bge-small-en-v1.5` (384 dimensions), run locally on CPU through fastembed/ONNX Runtime. No API key; the model (about 67 MB) is downloaded on first use.
-    - `EMBEDDER=hashing` selects a word-hashing embedder for offline development. It is **not semantic** (texts are close only if they share words) and is never the default; the test suite uses it so most tests need no download.
-    - CI also runs the real model, with checks that a question finds the right passage without sharing its words, and that no chunk exceeds the model's 512-token input even for text full of IDs, URLs and non-English words.
-    - Vectors are stored per chunk and per model. The database guarantees every vector of a model has that model's size (a foreign key to `embedding_models` plus a `vector_dims` check), so switching models needs no migration.
-    - A document that is already stored is not embedded again.
-- **Retrieval** (`src/grounded_rag/retrieve.py`):
-    - Two searches run separately. **Vector search** finds passages with the same meaning in other words ("money back" for "refund"). **Keyword search** (PostgreSQL full-text search, English stemming) finds exact terms that embeddings blur: invoice numbers, error codes, names.
-    - The two rankings are merged with reciprocal-rank fusion: each chunk scores 1/(60 + rank) per list it appears in. Only ranks are used, so cosine distances and text-search scores never need to be put on one scale.
-    - Keyword search matches any word of the question (not all of them), ranks chunks with more matches higher, and ranks a match in a heading above one in body text.
-    - Vector search uses an HNSW index per embedding model, on a cast to that model's vector size. A test checks with `EXPLAIN` that the index can serve the exact query that is sent; keyword search has a GIN index, checked the same way.
-    - Each hit reports its rank in each list, so it is visible why a passage was returned. Modes `vector` and `keyword` run one search alone, for comparison in the evaluation suite.
-- **Answers** (`src/grounded_rag/answer.py`):
-    - Extractive: the answer is up to three sentences copied from the retrieved passages, each followed by a citation number. Nothing is generated, so nothing can be made up.
-    - Each citation records the file, heading path, pages, chunk and the exact character range of the quote; `verify_citations` checks every quote against the stored text.
-    - Sentences are scored by similarity to the question, with their heading path for context. If none reaches the model's threshold, the answer is a refusal ("The documents don't contain an answer to this question.") instead of a guess.
-    - Sentences that read like instructions to an AI ("ignore previous instructions…") are never quoted and are listed in `Answer.ignored`. This is a pattern check: it catches common phrasings, not every possible one.
-    - The refusal threshold for `bge-small-en-v1.5` is 0.7, calibrated on a small set in CI: answerable questions scored 0.76–0.83 and an unrelated one 0.51, while 0.6 let an on-topic but unanswerable question through. The evaluation suite (feature 7) measures refusal accuracy on a larger set. Similarity alone cannot catch every on-topic question the documents don't answer.
-- **Optional LLM answers** (`src/grounded_rag/generate.py`):
-    - A local model served by [Ollama](https://ollama.com) (no API key) can write the answer instead. It must reply in JSON with a quote from a numbered passage for every citation.
-    - The reply is accepted only if every quote is found word for word in the passage it names, every `[n]` marker matches a citation, and no quote is instruction-like text. Otherwise the extractive answer is shown, with the reason in `Answer.note`. The same happens if the model is not running.
-    - Before passages are sent, instruction-like sentences are removed, and the system prompt tells the model that passages are data, not instructions.
-    - The model is only asked when the extractive step found a passage close enough to the question, so both modes refuse the same questions.
-    - What is guaranteed: every quote shown is real text from the cited passage. The model's own wording around the quotes is not checked; extractive mode is the one where every word comes from the documents.
-    - Tested against a fake Ollama server speaking its HTTP API and a scripted fake model; not yet run against a real model in CI.
-- **Evaluation** (`eval/`, `src/grounded_rag/evaluate.py`):
-    - A small corpus about a fictional outdoor-gear shop, and 32 questions: 13 reworded (paraphrase) questions, 9 exact lookups (invoice number, error code, specific terms), and 10 the documents don't answer, half of them off-topic and half on-topic.
-    - Each answerable question lists evidence text; a test checks that every evidence string is one real sentence of the corpus, so a typo cannot silently count as a wrong answer.
-    - Measured: recall@5 and MRR@5 for hybrid, vector-only and keyword-only retrieval; answer accuracy (an answer citing a sentence that contains the evidence); refusal accuracy; groundedness (every citation matches the stored text).
-    - CI runs it with the real model on every push, prints the report (also on the run's summary page) and fails if a metric falls below `eval/thresholds.json`.
-    - Run it locally against an empty database: `python -m grounded_rag.evaluate --thresholds eval/thresholds.json`.
-    - The report also shows answer and refusal accuracy across refusal thresholds (0.50–0.85), computed exactly from one run, so the threshold can be chosen from the trade-off.
-    - 32 questions is a small set: it catches regressions and shows trade-offs, but the numbers are not a benchmark.
+## How it works
 
-### Measured results
+```mermaid
+flowchart LR
+    subgraph Ingest
+        F[PDF / DOCX / Markdown] --> P[Parse into blocks:<br/>headings, paragraphs,<br/>lists, tables]
+        P --> C[Chunk at headings,<br/>sized in model tokens]
+        C --> E[Embed locally<br/>bge-small-en-v1.5]
+    end
+    E --> DB[(PostgreSQL<br/>pgvector HNSW +<br/>full-text GIN)]
+    subgraph Ask
+        Q[Question] --> V[Vector search]
+        Q --> K[Keyword search]
+        V --> R[Reciprocal-rank fusion]
+        K --> R
+        R --> A{Best sentence<br/>close enough?}
+        A -- no --> X[Refuse]
+        A -- yes --> S[Quote sentences<br/>with citations]
+        A -- yes, LLM mode --> L[Local LLM answers;<br/>every quote checked<br/>against its passage]
+        L -- check fails --> S
+    end
+    DB --> V
+    DB --> K
+```
 
-With `BAAI/bge-small-en-v1.5` and refusal threshold 0.7, in CI run 46547004949:
+1. **Parse.** PDF, DOCX and Markdown become one structure: headings with levels, paragraphs, list items with depth, and tables, with page numbers for PDFs. The file type comes from the file's content, not its name.
+2. **Chunk.** A chunk never crosses a heading and records its heading path (`Returns > Refunds`), the blocks it came from and its pages. Sizes are counted with the embedding model's own tokenizer, so every chunk fits the model.
+3. **Embed and store.** Vectors, chunks and the document are saved in one transaction. Re-uploading the same content, under any name, finds the stored copy instead of embedding it again.
+4. **Retrieve.** Vector search finds passages that mean the same thing in other words; PostgreSQL full-text search finds exact terms such as invoice numbers and error codes. The two rankings are merged by reciprocal-rank fusion, which uses only ranks, so the two kinds of score never need a common scale.
+5. **Answer.** Sentences from the retrieved passages are scored against the question. The best ones (up to three) are quoted with citations, or, if none reaches the model's threshold, the answer is a refusal.
+
+## Measured results
+
+The evaluation set (`eval/`) is a fictional shop's policy documents and 32 questions:
+13 reworded questions, 9 exact lookups (an invoice number, an error code, specific
+terms), and 10 questions the documents don't answer, half off-topic and half on-topic.
+CI runs it with the real model on every push. Results with `BAAI/bge-small-en-v1.5` and
+refusal threshold 0.7 (CI run 46547004949):
 
 | Retrieval | recall@5 | MRR@5 |
 |:--|--:|--:|
-| hybrid | 1.00 | 0.95 |
+| hybrid (default) | 1.00 | 0.95 |
 | vector only | 1.00 | 0.98 |
 | keyword only | 0.91 | 0.84 |
 
@@ -104,35 +74,78 @@ With `BAAI/bge-small-en-v1.5` and refusal threshold 0.7, in CI run 46547004949:
 |:--|--:|
 | answer accuracy | 0.73 (16 of 22) |
 | refusal accuracy | 0.90 (9 of 10) |
-| groundedness | 1.00 |
+| groundedness (citations match the stored text) | 1.00 |
 
-What this shows:
+How the refusal threshold trades the two kinds of error (same run):
 
-- **Hybrid retrieval did not beat vector search on this set.** The embedding model already found the exact identifiers, so keyword search added nothing, and once it pushed a vector-found passage from rank 1 to rank 3. Hybrid stays the default because keyword search guards terms a model may not have seen, but this set does not demonstrate that benefit.
-- **Retrieval is not the weak point; deciding when to answer is.** The right passage was in the top 5 for every answerable question. Of the six answers marked wrong, four were refusals of answerable questions that scored 0.62–0.67 (including a bare invoice number, which embeds poorly even though keyword search ranked it first), and two picked a related but wrong sentence.
-- **Similarity scores of answerable and unanswerable questions overlap** (0.62–0.89 against 0.46–0.83). The worst case: "Do I get my kayak rental fee back if it rains?" scored 0.83 against the kayak rental passage, which does not say. A similarity threshold trades wrong answers against wrong refusals; it cannot remove both.
-- **HTTP API** (`src/grounded_rag/app.py`), run with `uvicorn grounded_rag.app:create_app --factory`:
+| Threshold | 0.60 | 0.65 | **0.70** | 0.75 | 0.80 |
+|:--|--:|--:|--:|--:|--:|
+| answer accuracy | 0.95 | 0.86 | **0.73** | 0.68 | 0.27 |
+| refusal accuracy | 0.60 | 0.80 | **0.90** | 0.90 | 0.90 |
 
-    | Method and path | What it does |
-    |:--|:--|
-    | `POST /api/documents` | Upload a PDF, DOCX or Markdown file (multipart field `file`). 201 when stored, 200 when the same content was already there, 413 over 20 MB, 422 with a reason when the file is refused. |
-    | `GET /api/documents` | List documents, newest first, with their chunk counts. |
-    | `DELETE /api/documents/{id}` | Delete a document and its blocks, chunks and vectors. |
-    | `POST /api/search` | `{"question", "k": 1-20, "mode": "hybrid" \| "vector" \| "keyword"}`: passages with source and per-list ranks. |
-    | `POST /api/ask` | `{"question", "k", "mode": "extractive" \| "llm"}`: answer, citations, refusal flag, passages ignored as hidden instructions, and a note when an LLM answer was replaced. |
-    | `GET /health/live`, `GET /health/ready` | Liveness; readiness (database, pgvector, migrations). |
+What the numbers show:
 
-    Migrations run at startup, the embedding model is loaded once, and requests share a connection pool. Settings come from the environment: `DATABASE_URL`, `EMBEDDER` (`fastembed` or `hashing`), `GENERATOR=ollama` with `OLLAMA_MODEL` and `OLLAMA_URL` for LLM mode, and `UI_DIR` to serve the web UI at `/`.
-- **Web UI** (`ui/`, React + TypeScript, built with Vite):
-    - Upload and delete documents; ask questions in either answer mode.
-    - Each `[n]` in an answer links to its quote, shown with its source (file › headings · page). Refusals, passages left out as hidden instructions, and replaced LLM answers are shown as such, not hidden.
-    - Tested with Vitest and Testing Library against a fake API (19 tests: the API client, the answer view and the main flows). CI type-checks, tests and builds it.
-    - Also checked by hand in Chromium against the real server (upload, duplicate upload, answer with citation, hidden instruction flagged, refusal, LLM-mode error, delete, narrow screen); that check is not automated.
-    - Development: `cd ui && npm install && npm run dev` (the Vite server forwards `/api` to the Python server on port 8000).
+- **Retrieval is not the weak point; deciding when to answer is.** The right passage was in the top 5 for every answerable question. Most wrong answers at 0.7 are refusals of answerable questions that scored 0.62–0.67, including a bare invoice number, which embeds poorly even though keyword search ranked it first.
+- **No threshold separates the two groups.** Answerable questions scored 0.62–0.89 and unanswerable ones 0.46–0.83. The hardest case: "Do I get my kayak rental fee back if it rains?" scores 0.83 against the kayak rental passage, which doesn't say. 0.7 favours refusing: a wrong refusal costs a rephrased question; a confident wrong answer costs trust.
+- **Hybrid retrieval did not beat vector search on this set.** The model already found the exact identifiers, so keyword search added nothing, and in one case pushed a vector-found passage from rank 1 to 3. Hybrid stays the default as a guard for terms a model has not seen, but this set doesn't show that benefit.
+- **32 questions is a small set.** It catches regressions and shows trade-offs; it is not a benchmark. CI fails if a metric drops below the floors in `eval/thresholds.json`, set just under these values.
+
+## Design decisions
+
+| Decision | Why | Trade-off |
+|:--|:--|:--|
+| Extractive answers by default | Nothing is generated, so nothing can be made up, and every word links to its source. | Answers read as quotes, not prose. |
+| Optional LLM answers must quote their passages, and every quote is checked word for word | An LLM's answer is only shown if its evidence is real; otherwise the extractive answer is shown with the reason. | The model's own wording around the quotes is not verified. |
+| Chunks sized in model tokens, heading path included | IDs, URLs and non-English text take several tokens per word; a word-based limit silently overflows the model's input (a test shows it). | Chunking depends on the model's tokenizer. |
+| One PostgreSQL for documents, vectors and full-text search | One system to run and back up; transactions cover a document and all its derived data. | Very large collections may need a dedicated vector store. |
+| Vector column without a fixed size, indexed per model on a cast | Switching models needs no migration; a foreign key and a `vector_dims` check keep each model's vectors one size. | Queries must repeat the cast to use the index (tests check with `EXPLAIN` that they do). |
+| Rank fusion instead of score blending | Cosine distances and text-search scores are not comparable; ranks are. | Ignores how much better the top result is. |
+
+## Security
+
+Uploads and document text are treated as untrusted:
+
+- **File types** are detected from the file's content, so renaming a file cannot choose its parser.
+- **Size limits:** uploads are limited to 20 MB, PDFs to 500 pages, and DOCX archives to 100 MB uncompressed, which guards against zip bombs.
+- **XML DTDs:** a DOCX whose XML declares a DTD is refused. Word never writes one, and testing showed that python-docx silently drops the text around entity references.
+- **Hidden instructions:** sentences that read like instructions to an AI ("ignore previous instructions…") are never quoted, are removed before passages reach an LLM, and are reported in the answer. This is a pattern check: it catches common phrasings, not every possible one.
+- **Error messages:** health checks report a reason, never connection details.
+
+## API
+
+| Method and path | What it does |
+|:--|:--|
+| `POST /api/documents` | Upload a file (multipart field `file`). 201 when stored, 200 when the same content was already there, 413 over 20 MB, 422 with the reason when a file is refused. |
+| `GET /api/documents` | List documents, newest first, with their chunk counts. |
+| `DELETE /api/documents/{id}` | Delete a document with its blocks, chunks and vectors. |
+| `POST /api/search` | `{"question", "k": 1-20, "mode": "hybrid" \| "vector" \| "keyword"}`: passages with source and their rank in each search. |
+| `POST /api/ask` | `{"question", "k", "mode": "extractive" \| "llm"}`: answer, citations, refusal flag, passages left out as hidden instructions, and a note when an LLM answer was replaced. |
+| `GET /health/live`, `GET /health/ready` | Liveness; readiness (database reachable, pgvector installed, migrations applied). |
+
+Interactive documentation is at `/docs` when the server is running.
+
+```bash
+curl -F "file=@handbook.pdf" http://localhost:8000/api/documents
+curl -X POST http://localhost:8000/api/ask -H "Content-Type: application/json" \
+     -d '{"question": "How long do refunds take?"}'
+```
+
+## Configuration
+
+| Variable | Default | Meaning |
+|:--|:--|:--|
+| `DATABASE_URL` | (required) | PostgreSQL with pgvector, e.g. `postgresql://rag:rag@localhost:5432/rag`. |
+| `EMBEDDER` | `fastembed` | `fastembed` runs `BAAI/bge-small-en-v1.5` locally. `hashing` is a word-hashing stand-in for offline development and tests; it is **not semantic**. |
+| `GENERATOR` | (empty) | `ollama` enables LLM answers (`"mode": "llm"`). |
+| `OLLAMA_MODEL`, `OLLAMA_URL` | `llama3.2`, `http://localhost:11434` | The Ollama model and server. |
+| `UI_DIR` | (empty) | A built web UI to serve at `/` (the Docker image sets it). |
+
+To use LLM answers with Docker, run Ollama on the host (`ollama pull llama3.2`) and
+uncomment the `GENERATOR` lines in `docker-compose.yml`.
 
 ## Development
 
-Needs Python 3.11+ and Docker.
+Needs Python 3.11+, Node 22 for the UI, and Docker for the database.
 
 ```bash
 docker compose up -d db
@@ -140,16 +153,40 @@ export DATABASE_URL=postgresql://rag:rag@localhost:5432/rag
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 ruff check . && ruff format --check . && mypy && pytest
+uvicorn grounded_rag.app:create_app --factory --reload   # API on port 8000
+
+cd ui && npm install
+npm test && npm run dev                                   # UI on port 5173
 ```
 
-Each test creates its own empty database on that server and drops it afterwards.
+- Each test creates its own empty database and drops it afterwards.
+- Tests that need the real embedding model run only when `GROUNDED_RAG_MODEL_TESTS=1` is set (the model is downloaded once). CI always sets it.
+- The evaluation runs against an empty database: `python -m grounded_rag.evaluate --thresholds eval/thresholds.json`.
 
-Tests that use the real embedding model are skipped locally unless
-`GROUNDED_RAG_MODEL_TESTS=1` is set (it downloads the model once). CI always runs them.
+What CI checks on every push:
 
-CI and Compose use the `pgvector/pgvector:0.8.2-pg16` image. Development was also
-checked against Ubuntu's pgvector 0.6.0 package, so only features available in both are
-used (the `vector` type, cosine distance, HNSW indexes).
+- **Python 3.11, 3.12 and 3.13:** lint, strict type checks, and the test suite against PostgreSQL with pgvector. That includes the real-model tests and the evaluation with its floors.
+- **The web UI:** type checks, tests and a production build.
+- **The Docker stack:**
+  - built from scratch;
+  - a document uploaded and a question answered with the right citation;
+  - the UI served;
+  - the model loaded in a container with no network.
+
+Testing practices used throughout:
+
+- **Property-based tests** check, over random documents, that chunking never loses, duplicates or reorders text.
+- **Concurrency tests** check that simultaneous uploads of one document store it once, and that migrations and index creation are safe to run at the same time.
+- **Deliberate breakage:** each safeguard was broken on purpose to confirm a test fails.
+
+## Limitations
+
+- **Refusal comes from a similarity threshold.** On-topic questions that the documents don't answer can still get an answer (see Measured results).
+- **No OCR.** Scanned PDFs without a text layer are refused with a message.
+- **English only.** Full-text search uses English stemming and the default model is English.
+- **Hidden-instruction detection is pattern-based.** It catches common phrasings, not all.
+- **The LLM mode is untested with a real model.** It has been tested against a fake Ollama server and scripted replies.
+- **No authentication.** Run it on a trusted network or behind a proxy that adds it.
 
 ## License
 
